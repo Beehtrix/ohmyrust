@@ -110,6 +110,16 @@ export function auditFile(filePath, relPath) {
       });
     }
 
+    if (/\b(panic!|unimplemented!|unreachable!)\s*\(/.test(line) && !inTest) {
+      findings.push({
+        rule: "PROD_PANIC_MACRO",
+        severity: "error",
+        file: relPath,
+        line: lineNum,
+        message: "Avoid panic!()/unimplemented!()/unreachable!() in production code; return a typed Result.",
+      });
+    }
+
     if (/\bfn\s+[a-zA-Z0-9_]+\s*\([^)]*:\s*bool\b/.test(line) && !inTest) {
       findings.push({
         rule: "RAW_BOOL_PARAM",
@@ -139,31 +149,120 @@ export function auditFile(filePath, relPath) {
         message: "Blocking std::fs/std::thread::sleep in file containing async fn; use tokio::fs or spawn_blocking.",
       });
     }
+
+    if (!inTest && /^\s*let\s+_\s*=.*\b(send|write|write_all|flush|remove_file|create_dir_all)\s*\(/.test(line)) {
+      findings.push({
+        rule: "SILENT_ERROR_DROP",
+        severity: "error",
+        file: relPath,
+        line: lineNum,
+        message: "Silent `let _ = ...` drops Result from fallible I/O or channel call; handle or log explicitly.",
+      });
+    }
+  }
+
+  if (!fileIsTest) {
+    const prodCloneCount = (content.match(/\.clone\(\)/g) || []).length;
+    if (prodCloneCount >= 8) {
+      findings.push({
+        rule: "CLONE_DENSITY",
+        severity: "warn",
+        file: relPath,
+        line: 1,
+        message: `High .clone() count (${prodCloneCount}) in file; check if borrowing (&str, &[T]) removes copies.`,
+      });
+    }
   }
 
   return findings;
 }
 
+function auditCargoToml(cwd) {
+  const cargoPath = path.join(cwd, "Cargo.toml");
+  if (!fs.existsSync(cargoPath)) return [];
+  const lines = fs.readFileSync(cargoPath, "utf8").split(/\r?\n/);
+  const content = lines.join("\n");
+  const findings = [];
+  const hasLib = /\[lib\]/m.test(content) || fs.existsSync(path.join(cwd, "src", "lib.rs"));
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim().startsWith("#")) continue;
+    if (/\bgit\s*=/.test(line) && !/\b(rev|tag)\s*=/.test(line)) {
+      findings.push({
+        rule: "UNPINNED_GIT_DEP",
+        severity: "warn",
+        file: "Cargo.toml",
+        line: i + 1,
+        message: "Git dependency without rev= or tag= (e.g. anomalyco/rune should pin a dev rev).",
+      });
+    }
+    if (hasLib && /\btokio\s*=\s*\{[^}]*features\s*=\s*\[[^\]]*"full"[^\]]*\]/.test(line)) {
+      findings.push({
+        rule: "TOKIO_FULL_IN_LIB",
+        severity: "warn",
+        file: "Cargo.toml",
+        line: i + 1,
+        message: "Library crate enables tokio features=[\"full\"]; enable only needed features.",
+      });
+    }
+  }
+  return findings;
+}
+
+function loadWaivers(cwd) {
+  const projectJson = path.join(cwd, ".ohmyrust", "project.json");
+  if (!fs.existsSync(projectJson)) return [];
+  try {
+    const data = JSON.parse(fs.readFileSync(projectJson, "utf8"));
+    return Array.isArray(data.waivers) ? data.waivers : [];
+  } catch {
+    return [];
+  }
+}
+
+function isWaived(finding, waivers) {
+  return waivers.some(
+    (w) =>
+      w &&
+      w.rule === finding.rule &&
+      typeof w.reason === "string" &&
+      w.reason.trim().length > 0 &&
+      (!w.file || w.file === finding.file)
+  );
+}
+
 export function runAudit(opts = { cwd: process.cwd() }) {
   const cwd = path.resolve(opts.cwd || process.cwd());
   const files = collectRustFiles(cwd);
-  const findings = [];
+  const rawFindings = [...auditCargoToml(cwd)];
 
   for (const file of files) {
     const rel = path.relative(cwd, file);
-    findings.push(...auditFile(file, rel));
+    rawFindings.push(...auditFile(file, rel));
+  }
+
+  const waivers = loadWaivers(cwd);
+  const findings = [];
+  const waived = [];
+  for (const f of rawFindings) {
+    if (isWaived(f, waivers)) waived.push(f);
+    else findings.push(f);
   }
 
   const errors = findings.filter((f) => f.severity === "error").length;
   const warnings = findings.filter((f) => f.severity === "warn").length;
+  const score = Math.max(0, 100 - errors * 15 - warnings * 5);
 
   return {
     status: errors > 0 ? "fail" : warnings > 0 ? "warn" : "pass",
     exit_code: errors > 0 ? 2 : 0,
+    score,
     cwd,
     files_scanned: files.length,
     errors,
     warnings,
+    waived_count: waived.length,
     findings,
   };
 }

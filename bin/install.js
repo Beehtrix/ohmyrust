@@ -31,12 +31,15 @@ function copyDir(src, dest) {
 
 function main() {
   const args = process.argv.slice(2);
+  const dryRun = args.includes("--dry-run");
+  const uninstall = args.includes("--uninstall");
+
   if (args.includes("--help") || args.includes("-h")) {
     console.log(
       [
-        "Usage: ohmyrust [--project [dir]] [--target <name>] [--all]",
+        "Usage: ohmyrust [--project [dir]] [--target <name>] [--all] [--dry-run] [--uninstall]",
         "",
-        "Targets: claude, codex, gemini, cursor, opencode, agents",
+        "Targets: claude, codex, gemini, cursor, opencode, agents, copilot (with --project)",
         "Default: installs to existing agent skill directories (or ~/.agents/skills/ohmyrust).",
       ].join("\n")
     );
@@ -45,12 +48,20 @@ function main() {
 
   const projectIdx = args.indexOf("--project");
   if (projectIdx !== -1) {
-    const baseDir = args[projectIdx + 1] && !args[projectIdx + 1].startsWith("-")
-      ? path.resolve(args[projectIdx + 1])
-      : process.cwd();
-    const dest = path.join(baseDir, ".agents", "skills", "ohmyrust");
-    copyDir(SOURCE_SKILL_DIR, dest);
-    console.log(`Installed ohmyrust skill -> ${dest}`);
+    const nextArg = args[projectIdx + 1];
+    const baseDir = nextArg && !nextArg.startsWith("-") ? path.resolve(nextArg) : process.cwd();
+    const isCopilot = args.includes("--target") && args[args.indexOf("--target") + 1] === "copilot";
+    const dest = isCopilot
+      ? path.join(baseDir, ".github", "skills", "ohmyrust")
+      : path.join(baseDir, ".agents", "skills", "ohmyrust");
+
+    if (uninstall) {
+      if (!dryRun && fs.existsSync(dest)) fs.rmSync(dest, { recursive: true, force: true });
+      console.log(`${dryRun ? "[dry-run] " : ""}Removed -> ${dest}`);
+      return;
+    }
+    if (!dryRun) copyDir(SOURCE_SKILL_DIR, dest);
+    console.log(`${dryRun ? "[dry-run] " : ""}Installed ohmyrust skill -> ${dest}`);
     return;
   }
 
@@ -62,25 +73,36 @@ function main() {
       console.error(`Unknown target: ${name}. Valid: ${Object.keys(TARGETS).join(", ")}`);
       process.exit(1);
     }
-    copyDir(SOURCE_SKILL_DIR, dest);
-    console.log(`Installed ohmyrust skill -> ${dest}`);
+    if (uninstall) {
+      if (!dryRun && fs.existsSync(dest)) fs.rmSync(dest, { recursive: true, force: true });
+      console.log(`${dryRun ? "[dry-run] " : ""}Removed (${name}) -> ${dest}`);
+      return;
+    }
+    if (!dryRun) copyDir(SOURCE_SKILL_DIR, dest);
+    console.log(`${dryRun ? "[dry-run] " : ""}Installed ohmyrust skill -> ${dest}`);
     return;
   }
 
   const installAll = args.includes("--all");
-  let installed = 0;
+  let count = 0;
   for (const [name, dest] of Object.entries(TARGETS)) {
     const parentRoot = path.dirname(path.dirname(dest));
-    if (installAll || fs.existsSync(parentRoot)) {
-      copyDir(SOURCE_SKILL_DIR, dest);
-      console.log(`Installed (${name}) -> ${dest}`);
-      installed += 1;
+    if (uninstall) {
+      if (fs.existsSync(dest)) {
+        if (!dryRun) fs.rmSync(dest, { recursive: true, force: true });
+        console.log(`${dryRun ? "[dry-run] " : ""}Removed (${name}) -> ${dest}`);
+        count += 1;
+      }
+    } else if (installAll || fs.existsSync(parentRoot)) {
+      if (!dryRun) copyDir(SOURCE_SKILL_DIR, dest);
+      console.log(`${dryRun ? "[dry-run] " : ""}Installed (${name}) -> ${dest}`);
+      count += 1;
     }
   }
 
-  if (installed === 0) {
-    copyDir(SOURCE_SKILL_DIR, TARGETS.agents);
-    console.log(`Installed (agents) -> ${TARGETS.agents}`);
+  if (!uninstall && count === 0) {
+    if (!dryRun) copyDir(SOURCE_SKILL_DIR, TARGETS.agents);
+    console.log(`${dryRun ? "[dry-run] " : ""}Installed (agents) -> ${TARGETS.agents}`);
   }
 }
 

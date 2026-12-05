@@ -10,7 +10,8 @@
     "url": "https://github.com/agnogad/ohmyrust.git"
   },
   "bin": {
-    "ohmyrust": "./bin/install.js"
+    "ohmyrust": "./bin/install.js",
+    "ohmyrust-cli": "./skills/ohmyrust/scripts/ohmyrust.mjs"
   },
   "files": [
     "bin/",
@@ -25,9 +26,11 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "new": "node skills/ohmyrust/scripts/scaffold.mjs",
     "doctor": "node skills/ohmyrust/scripts/doctor.mjs",
     "init": "node skills/ohmyrust/scripts/init.mjs",
     "audit": "node skills/ohmyrust/scripts/audit.mjs",
+    "clean": "node skills/ohmyrust/scripts/clean.mjs",
     "gate": "node skills/ohmyrust/scripts/gate.mjs"
   },
   "keywords": [

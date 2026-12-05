@@ -18,7 +18,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="Zero dependencies">
   <img src="https://img.shields.io/badge/layers-5-d9532f" alt="5 tooling layers">
-  <img src="https://img.shields.io/badge/cli%20tools-4-161614" alt="4 CLI tools">
+  <img src="https://img.shields.io/badge/cli%20tools-7-161614" alt="7 CLI scripts">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 reference guides">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6 coding agents">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MIT license"></a>
@@ -83,40 +83,56 @@ node bin/install.js --all                # install to all agent directories
 
 ## Standalone CLI Tools (Zero AI Required)
 
-Every script in `skills/ohmyrust/scripts/` is zero-dependency Node.js, supports `--json`, and returns exit `0` (clean) or `2` (blocking issue / failure).
+Every script in `skills/ohmyrust/scripts/` is zero-dependency Node.js, supports `--json`, and returns exit `0` (clean) or `2` (blocking issue / failure). You can invoke any command directly or via the unified dispatcher `node skills/ohmyrust/scripts/ohmyrust.mjs <cmd>`.
 
-### 1. `doctor.mjs` — Audit Toolchain &amp; Conflicts
+### 1. `new` (`scaffold.mjs`) — Bootstrap a Lint-Clean Rust Project
 
 ```bash
-node skills/ohmyrust/scripts/doctor.mjs --json --cwd /path/to/rust-project
+node skills/ohmyrust/scripts/ohmyrust.mjs new cli my-app --json
+```
+
+Scaffolds `cli`, `lib`, `service`, `workspace`, or `rune-gui` with `Cargo.toml`, `src/`, `clippy.toml`, `deny.toml`, `justfile`, and `.ohmyrust/project.json`.
+
+### 2. `doctor` (`doctor.mjs`) — Audit Toolchain &amp; Conflicts
+
+```bash
+node skills/ohmyrust/scripts/ohmyrust.mjs doctor --json --cwd /path/to/rust-project
 ```
 
 Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`), `RUSTC_WRAPPER` conflicts, and project config files.
 
-### 2. `init.mjs` — Scaffold Lints, `deny.toml`, `justfile`, CI &amp; Linker
+### 3. `init` (`init.mjs`) — Scaffold Lints, `deny.toml`, `justfile`, CI &amp; Linker
 
 ```bash
-node skills/ohmyrust/scripts/init.mjs --cwd /path/to/rust-project --dry-run
-node skills/ohmyrust/scripts/init.mjs --cwd /path/to/rust-project --apply --linker mold --ci github
+node skills/ohmyrust/scripts/ohmyrust.mjs init --cwd /path/to/rust-project --dry-run
+node skills/ohmyrust/scripts/ohmyrust.mjs init --cwd /path/to/rust-project --apply --linker mold --ci github
 ```
 
-Idempotently adds [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.toml`](skills/ohmyrust/assets/deny.toml), [`justfile`](skills/ohmyrust/assets/justfile), `[lints]` / `[workspace.lints]` ([`lints.toml`](skills/ohmyrust/assets/lints.toml)) into `Cargo.toml`, optional `.github/workflows/ci.yml` ([`ci.yml`](skills/ohmyrust/assets/ci.yml)), and optional `.cargo/config.toml` (`mold` or `lld`).
+Idempotently adds [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.toml`](skills/ohmyrust/assets/deny.toml), [`justfile`](skills/ohmyrust/assets/justfile), `[lints]` / `[workspace.lints]` ([`lints.toml`](skills/ohmyrust/assets/lints.toml)) into `Cargo.toml`, optional `.github/workflows/ci.yml` ([`ci.yml`](skills/ohmyrust/assets/ci.yml)), optional `.cargo/config.toml` (`mold` or `lld`), and `.ohmyrust/project.json`.
 
-### 3. `audit.mjs` — Zero-Compile Static Anti-Pattern Scan
+### 4. `audit` (`audit.mjs`) — Zero-Compile 12-Rule Static Scan
 
 ```bash
-node skills/ohmyrust/scripts/audit.mjs --cwd /path/to/rust-project --json
+node skills/ohmyrust/scripts/ohmyrust.mjs audit --cwd /path/to/rust-project --json
 ```
 
-Scans `.rs` files in milliseconds for `PROD_UNWRAP`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, and `BLOCKING_IN_ASYNC_FILE` (exempting `#[cfg(test)]` and `tests/`).
+Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, `BLOCKING_IN_ASYNC_FILE`, `SILENT_ERROR_DROP`, `CLONE_DENSITY`, `UNPINNED_GIT_DEP`, and `TOKIO_FULL_IN_LIB` (exempting `#[cfg(test)]` and `tests/`, with waiver support in `.ohmyrust/project.json`), returning a `0–100` score.
 
-### 4. `gate.mjs` — Run the Verification Gate
+### 5. `clean` (`clean.mjs`) — Measure &amp; Compact `./target`
 
 ```bash
-node skills/ohmyrust/scripts/gate.mjs --cwd /path/to/rust-project --json
+node skills/ohmyrust/scripts/ohmyrust.mjs clean --cwd /path/to/rust-project --apply --json
 ```
 
-Runs `audit.mjs`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete`—reporting `pass`, `fail`, or `degraded` per gate.
+Measures `./target` disk size and compacts stale build artifacts via `cargo-gc` or `cargo-steward`.
+
+### 6. `gate` (`gate.mjs`) — Run the Verification Gate
+
+```bash
+node skills/ohmyrust/scripts/ohmyrust.mjs gate --cwd /path/to/rust-project --json
+```
+
+Runs `audit.mjs`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete` (with `--timeout` protection)—reporting `pass`, `fail`, or `degraded` per gate.
 
 ---
 
@@ -142,7 +158,7 @@ ohmyrust/
 │   ├── agents/openai.yaml   # Codex compatibility metadata
 │   ├── assets/              # clippy.toml, lints.toml, deny.toml, justfile, ci.yml
 │   ├── references/          # Tier-3 deep guides (7 files)
-│   └── scripts/             # doctor.mjs, init.mjs, audit.mjs, gate.mjs
+│   └── scripts/             # ohmyrust.mjs, scaffold.mjs, doctor.mjs, init.mjs, audit.mjs, clean.mjs, gate.mjs
 └── test/doctor.test.mjs     # Node test suite
 ```
 

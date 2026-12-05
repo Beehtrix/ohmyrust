@@ -574,8 +574,8 @@
     </section>
 
     <section id="workflow">
-      <h2>Deterministic 4-Step CLI Loop</h2>
-      <p class="section-lede">Zero-dependency Node.js scripts returning <code>--json</code> and exit code <code>0</code> (clean) or <code>2</code> (blocking).</p>
+      <h2>Deterministic 6-Command CLI Loop</h2>
+      <p class="section-lede">Zero-dependency Node.js scripts (or unified <code>ohmyrust.mjs</code>) returning <code>--json</code> and exit code <code>0</code> (clean) or <code>2</code> (blocking).</p>
       <table class="ledger">
         <thead>
           <tr>
@@ -586,23 +586,33 @@
         </thead>
         <tbody>
           <tr>
-            <td><strong>1. Audit Env</strong></td>
-            <td><code>node skills/ohmyrust/scripts/doctor.mjs --json</code></td>
+            <td><strong>1. Bootstrap</strong></td>
+            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs new cli my-app</code></td>
+            <td>Scaffolds <code>cli</code>, <code>lib</code>, <code>service</code>, <code>workspace</code>, or <code>rune-gui</code> with lints and <code>.ohmyrust/project.json</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>2. Audit Env</strong></td>
+            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs doctor --json</code></td>
             <td>Detects installed tools, <code>RUSTC_WRAPPER</code> conflicts, workspace layout, and <code>tokio</code> feature bloat.</td>
           </tr>
           <tr>
-            <td><strong>2. Scaffold</strong></td>
-            <td><code>node skills/ohmyrust/scripts/init.mjs --apply --linker mold --ci github</code></td>
+            <td><strong>3. Retrofit</strong></td>
+            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs init --apply --linker mold --ci github</code></td>
             <td>Idempotently writes <code>clippy.toml</code>, <code>[lints]</code>, <code>deny.toml</code>, <code>justfile</code>, and GitHub Actions CI.</td>
           </tr>
           <tr>
-            <td><strong>3. Static Scan</strong></td>
-            <td><code>node skills/ohmyrust/scripts/audit.mjs --json</code></td>
-            <td>Sub-50ms scan for prod <code>.unwrap()</code>, undocumented <code>unsafe</code>, <code>#[allow]</code> without reason, and async blocking.</td>
+            <td><strong>4. Static Scan</strong></td>
+            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs audit --json</code></td>
+            <td>Sub-50ms 11-rule scan (prod <code>.unwrap()</code>, undocumented <code>unsafe</code>, silent drops, unpinned git deps) + 0 to 100 score.</td>
           </tr>
           <tr>
-            <td><strong>4. Final Gate</strong></td>
-            <td><code>node skills/ohmyrust/scripts/gate.mjs --json</code></td>
+            <td><strong>5. Compact</strong></td>
+            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs clean --apply --json</code></td>
+            <td>Measures <code>./target</code> size and compacts stale artifacts via <code>cargo-gc</code> or <code>cargo-steward</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>6. Final Gate</strong></td>
+            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs gate --json</code></td>
             <td>Runs <code>audit</code>, <code>fmt</code>, <code>clippy -D warnings</code>, <code>nextest</code>/<code>test</code>, <code>deny</code>, and <code>machete</code>; marks missing tools <code>degraded</code>.</td>
           </tr>
         </tbody>

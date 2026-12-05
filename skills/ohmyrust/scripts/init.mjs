@@ -103,6 +103,26 @@ export function planInit(opts) {
     }
   }
 
+  const projectMetaPath = path.join(cwd, ".ohmyrust", "project.json");
+  if (!fs.existsSync(projectMetaPath) || opts.force) {
+    actions.push({
+      type: fs.existsSync(projectMetaPath) ? "overwrite" : "create",
+      path: projectMetaPath,
+      content:
+        JSON.stringify(
+          {
+            workspace: isWorkspace,
+            lints: "beautiful-rust",
+            linker: opts.linker || null,
+            ci: opts.ci || null,
+            updated_at: new Date().toISOString(),
+          },
+          null,
+          2
+        ) + "\n",
+    });
+  }
+
   if (opts.apply) {
     for (const action of actions) {
       if (action.type === "skip") continue;
