@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ohmyrust — Rust AI-Agent Reference &amp; CLI Toolkit</title>
+  <title>ohmyrust: Rust AI-Agent Reference &amp; CLI Toolkit</title>
   <meta name="description" content="Interactive reference index and deterministic CLI toolkit for AI coding agents working in Rust.">
   <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
   <style>
+    /* Hallmark v2.0.0 · theme: swiss-grid · shape: reference-index · critique: fixed mobile 1fr grid overflow, 4px scale, sentence-case labels, dual light/dark tokens */
     :root {
       --paper: #fafaf7;
       --surface: #f1f0eb;
@@ -65,15 +66,21 @@
 
     * { box-sizing: border-box; }
 
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow-x: clip;
+      max-width: 100%;
+    }
+
     html { scroll-behavior: smooth; }
 
     body {
-      margin: 0;
       background: var(--paper);
       color: var(--ink);
       font-family: var(--sans);
+      font-size: 16px;
       line-height: 1.55;
-      overflow-x: clip;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -84,9 +91,21 @@
       outline-offset: 2px;
     }
 
+    button:active, a:active {
+      transform: translateY(1px);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
-      *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
     }
 
     .wrap {
@@ -104,26 +123,26 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 56px;
-      gap: 16px;
+      min-height: 56px;
+      gap: 12px;
     }
 
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 12px;
       text-decoration: none;
       font-weight: 700;
       font-size: 17px;
       letter-spacing: -0.02em;
+      flex-shrink: 0;
     }
 
     .top-nav {
       display: flex;
       align-items: center;
-      gap: 14px;
-      font-size: 13px;
-      font-family: var(--mono);
+      gap: 12px;
+      font-size: 14px;
     }
 
     .top-nav a {
@@ -134,11 +153,12 @@
     .top-nav a:hover { color: var(--ink); }
 
     .theme-btn {
-      min-height: 34px;
-      padding: 6px 10px;
-      font-family: var(--mono);
-      font-size: 12px;
-      background: var(--surface);
+      min-height: 36px;
+      padding: 8px 12px;
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 500;
+      background: transparent;
       color: var(--ink);
       border: 1px solid var(--line);
       border-radius: 2px;
@@ -146,25 +166,19 @@
     }
 
     .top-cta {
-      padding: 6px 12px;
+      padding: 8px 12px;
       background: var(--accent);
       color: var(--accent-ink) !important;
       border-radius: 2px;
       font-weight: 600;
     }
 
-    /* Instrument Hero: Searchable Command Index */
     .instrument {
       padding: 28px 0 40px;
       border-bottom: 1px solid var(--line);
     }
 
     .instrument-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: flex-end;
-      justify-content: space-between;
-      gap: 16px;
       margin-bottom: 20px;
     }
 
@@ -173,24 +187,38 @@
       font-size: clamp(1.6rem, 2.8vw, 2.25rem);
       letter-spacing: -0.03em;
       line-height: 1.1;
+      text-wrap: balance;
+      overflow-wrap: break-word;
+      min-width: 0;
+    }
+
+    h2 {
+      margin: 0 0 8px;
+      font-size: 1.45rem;
+      letter-spacing: -0.02em;
+      text-wrap: balance;
+      overflow-wrap: break-word;
+      min-width: 0;
     }
 
     .instrument-sub {
-      margin: 4px 0 0;
-      font-size: 14px;
+      margin: 8px 0 0;
+      font-size: 15px;
       color: var(--muted);
     }
 
     .search-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 12px;
       align-items: center;
       margin-bottom: 16px;
     }
 
     .search-input {
       flex: 1 1 280px;
+      min-width: 0;
+      width: 100%;
       height: 40px;
       padding: 0 12px;
       font-family: var(--mono);
@@ -204,33 +232,40 @@
     .filter-bar {
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 8px;
     }
 
     .filter-btn {
       height: 40px;
       padding: 0 12px;
-      font-family: var(--mono);
-      font-size: 12px;
-      background: var(--surface);
-      color: var(--ink);
-      border: 1px solid var(--line);
-      border-radius: 2px;
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 500;
+      background: transparent;
+      color: var(--muted);
+      border: 0;
+      border-bottom: 2px solid transparent;
       cursor: pointer;
     }
 
+    .filter-btn:hover {
+      color: var(--ink);
+    }
+
     .filter-btn[aria-pressed="true"] {
-      background: var(--ink);
-      color: var(--paper);
-      border-color: var(--ink);
+      background: transparent;
+      color: var(--ink);
+      font-weight: 600;
+      border-bottom-color: var(--accent);
     }
 
     .split-pane {
       display: grid;
-      grid-template-columns: minmax(260px, 340px) 1fr;
+      grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
       border: 1px solid var(--ink);
       background: var(--card-bg);
       min-height: 440px;
+      max-width: 100%;
     }
 
     .index-rail {
@@ -238,12 +273,13 @@
       max-height: 520px;
       overflow-y: auto;
       background: var(--paper);
+      min-width: 0;
     }
 
     .index-item {
       width: 100%;
       text-align: left;
-      padding: 11px 14px;
+      padding: 12px 16px;
       background: transparent;
       border: 0;
       border-bottom: 1px solid var(--line);
@@ -266,11 +302,12 @@
     .index-name {
       font-weight: 600;
       font-size: 14px;
+      min-width: 0;
+      overflow-wrap: break-word;
     }
 
     .index-cat {
-      font-family: var(--mono);
-      font-size: 11px;
+      font-size: 13px;
       color: var(--muted);
       flex-shrink: 0;
     }
@@ -286,21 +323,21 @@
       justify-content: space-between;
       gap: 20px;
       min-width: 0;
+      max-width: 100%;
     }
 
     .detail-meta {
-      font-family: var(--mono);
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
+      font-size: 13px;
       color: var(--accent);
       font-weight: 600;
     }
 
     .detail-title {
-      margin: 6px 0 8px;
+      margin: 8px 0;
       font-size: 1.5rem;
       letter-spacing: -0.02em;
+      overflow-wrap: break-word;
+      min-width: 0;
     }
 
     .detail-desc {
@@ -311,28 +348,31 @@
     }
 
     .detail-rule {
-      padding: 12px 14px;
+      padding: 12px 16px;
       background: var(--surface);
-      border-left: 3px solid var(--accent);
-      font-size: 13px;
+      border: 1px solid var(--line);
+      font-size: 14px;
       margin-bottom: 16px;
     }
 
     .code-wrap {
       position: relative;
       margin-bottom: 12px;
+      max-width: 100%;
+      min-width: 0;
     }
 
     pre {
       margin: 0;
-      padding: 14px 72px 14px 16px;
+      padding: 16px 76px 16px 16px;
       background: var(--code-bg);
       color: var(--code-ink);
       border: 1px solid var(--line);
       font-family: var(--mono);
-      font-size: 12.5px;
+      font-size: 13px;
       line-height: 1.5;
       overflow-x: auto;
+      max-width: 100%;
       border-radius: 2px;
     }
 
@@ -340,9 +380,10 @@
       position: absolute;
       top: 8px;
       right: 8px;
-      padding: 4px 10px;
-      font-family: var(--mono);
-      font-size: 11px;
+      padding: 4px 12px;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
       background: var(--copy-bg);
       color: var(--code-ink);
       border: 1px solid var(--copy-border);
@@ -356,16 +397,16 @@
       justify-content: space-between;
       align-items: center;
       gap: 12px;
-      padding-top: 14px;
+      padding-top: 16px;
       border-top: 1px solid var(--line);
-      font-family: var(--mono);
-      font-size: 12px;
+      font-size: 13px;
     }
 
     .detail-footer a {
       color: var(--ink);
       text-decoration: none;
       border-bottom: 1px solid var(--ink);
+      font-weight: 500;
     }
 
     .empty-state {
@@ -374,7 +415,7 @@
     }
 
     .empty-state p {
-      margin: 0 0 14px;
+      margin: 0 0 16px;
       color: var(--muted);
       font-size: 14px;
     }
@@ -388,29 +429,23 @@
     .suggest-btn {
       font-family: var(--mono);
       font-size: 12px;
-      padding: 6px 10px;
+      padding: 8px 12px;
       background: var(--surface);
+      color: var(--ink);
       border: 1px solid var(--line);
       border-radius: 2px;
       cursor: pointer;
     }
 
-    /* Below-fold ledger & asymmetric spread */
     section {
       padding: 48px 0;
       border-bottom: 1px solid var(--line);
     }
 
-    h2 {
-      margin: 0 0 8px;
-      font-size: 1.45rem;
-      letter-spacing: -0.02em;
-    }
-
     .section-lede {
       margin: 0 0 24px;
       color: var(--muted);
-      font-size: 14px;
+      font-size: 15px;
       max-width: 65ch;
     }
 
@@ -422,16 +457,14 @@
 
     .ledger th, .ledger td {
       text-align: left;
-      padding: 12px 14px;
+      padding: 12px 16px;
       border-bottom: 1px solid var(--line);
       vertical-align: top;
     }
 
     .ledger th {
-      font-family: var(--mono);
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
+      font-size: 13px;
+      font-weight: 600;
       color: var(--muted);
       border-bottom: 1px solid var(--ink);
     }
@@ -440,15 +473,20 @@
       font-family: var(--mono);
       font-size: 12.5px;
       background: var(--surface);
-      padding: 2px 5px;
+      padding: 4px 8px;
       border-radius: 2px;
+      overflow-wrap: anywhere;
     }
 
     .spread {
       display: grid;
-      grid-template-columns: 5fr 7fr;
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
       gap: 32px;
       align-items: start;
+    }
+
+    .spread > div {
+      min-width: 0;
     }
 
     .invariant-list {
@@ -470,23 +508,23 @@
       flex-wrap: wrap;
       justify-content: space-between;
       gap: 12px;
-      font-family: var(--mono);
-      font-size: 12px;
+      font-size: 13px;
       color: var(--muted);
     }
 
     @media (max-width: 800px) {
       .wrap { padding: 0 16px; }
-      .split-pane { grid-template-columns: 1fr; }
-      .index-rail { border-right: 0; border-bottom: 1px solid var(--line); max-height: 210px; }
-      .detail-pane { padding: 18px 16px; }
-      .spread { grid-template-columns: 1fr; gap: 24px; }
+      .split-pane { grid-template-columns: minmax(0, 1fr); }
+      .index-rail { border-right: 0; border-bottom: 1px solid var(--line); max-height: 200px; }
+      .detail-pane { padding: 20px 16px; }
+      .spread { grid-template-columns: minmax(0, 1fr); gap: 24px; }
       .top-nav a:not(.top-cta) { display: none; }
     }
 
     @media (max-width: 640px) {
-      .filter-btn { height: 44px; padding: 0 11px; }
+      .filter-btn { height: 44px; padding: 0 12px; }
       .theme-btn { min-height: 44px; padding: 8px 12px; }
+      .top-cta { min-height: 44px; display: inline-flex; align-items: center; }
       .ledger thead { display: none; }
       .ledger, .ledger tbody, .ledger tr, .ledger td { display: block; width: 100%; }
       .ledger tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
@@ -505,7 +543,7 @@
         <a href="#workflow">CLI Workflow</a>
         <a href="#install">Install</a>
         <button id="theme-toggle" class="theme-btn" type="button" aria-label="Toggle dark mode">Theme</button>
-        <a href="https://github.com/agnogad/ohmyrust" class="top-cta">GitHub →</a>
+        <a href="https://github.com/agnogad/ohmyrust" class="top-cta">GitHub</a>
       </nav>
     </div>
   </header>
@@ -513,14 +551,12 @@
   <main id="top" class="wrap">
     <section class="instrument" aria-label="Reference index">
       <div class="instrument-head">
-        <div>
-          <h1>Rust AI-Agent Reference Index</h1>
-          <p class="instrument-sub">Pick one non-conflicting tool per layer. Query and selection persist in the URL.</p>
-        </div>
+        <h1>Rust AI-Agent Reference Index</h1>
+        <p class="instrument-sub">Pick one tool per layer. Query and selection persist in the URL.</p>
       </div>
 
       <div class="search-row">
-        <input id="search" class="search-input" type="search" placeholder="Search tools, lints, or commands (e.g. kache, blaze, rune, audit)..." aria-label="Search tools">
+        <input id="search" class="search-input" type="search" placeholder="Search tools, lints, or commands (kache, blaze, rune, audit)..." aria-label="Search tools">
         <div class="filter-bar" role="group" aria-label="Filter by layer">
           <button class="filter-btn" type="button" data-layer="all" aria-pressed="true">All</button>
           <button class="filter-btn" type="button" data-layer="cache" aria-pressed="false">1. Cache</button>
@@ -545,7 +581,7 @@
           <tr>
             <th>Step</th>
             <th>Command</th>
-            <th>What It Guarantees</th>
+            <th>What it guarantees</th>
           </tr>
         </thead>
         <tbody>
@@ -588,7 +624,7 @@
           <ul class="invariant-list">
             <li><strong>One <code>RUSTC_WRAPPER</code>:</strong> Never stack <code>kache</code>, <code>sccache</code>, and <code>cargo-steward</code>.</li>
             <li><strong>Bounded <code>./target</code>:</strong> Wrap long agent loops with <code>cargo gc</code> or <code>cargo steward</code>.</li>
-            <li><strong>Zero prod panics:</strong> <code>.unwrap()</code> / <code>.expect()</code> allowed in <code>#[cfg(test)]</code> only.</li>
+            <li><strong>Zero prod panics:</strong> <code>.unwrap()</code> and <code>.expect()</code> allowed in <code>#[cfg(test)]</code> only.</li>
             <li><strong>Explicit safety:</strong> Every <code>unsafe</code> needs <code>// SAFETY:</code>; every <code>#[allow]</code> needs <code>reason = "..."</code>.</li>
             <li><strong>Honest gates:</strong> Missing tools report <code>degraded</code>, never silent pass.</li>
           </ul>
@@ -597,7 +633,7 @@
     </section>
 
     <footer>
-      <span>ohmyrust · MIT License</span>
+      <span>ohmyrust (MIT License)</span>
       <span><a href="https://github.com/agnogad/ohmyrust">github.com/agnogad/ohmyrust</a></span>
     </footer>
   </main>
@@ -608,7 +644,7 @@
         id: "kache",
         name: "kache",
         layer: "cache",
-        tag: "1 · Build Cache",
+        tag: "Layer 1: Build Cache",
         desc: "Zero-copy content-addressed RUSTC_WRAPPER for Rust, C/C++, and CUDA using BLAKE3 hashes, hardlinks/reflinks, and optional S3.",
         rule: "Never combine kache with sccache or cargo-steward as RUSTC_WRAPPER. Pairs cleanly with cargo-gc.",
         cmd: "mise use -g github:kunobi-ninja/kache@latest\nkache init && kache doctor --probe",
@@ -618,7 +654,7 @@
         id: "cargo-steward",
         name: "cargo-steward",
         layer: "cache",
-        tag: "1 · Multi-Worktree",
+        tag: "Layer 1: Multi-Worktree",
         desc: "Bounded-disk Cargo subcommand and rustc-wrapper providing CoW warm starts for parallel AI agents across git worktrees.",
         rule: "Includes its own rustc-wrapper; do not stack with kache. Run cargo steward skill install for agent hooks.",
         cmd: "cargo install cargo-steward\ncargo steward setup && cargo steward doctor",
@@ -628,7 +664,7 @@
         id: "cargo-gc",
         name: "cargo-gc",
         layer: "cache",
-        tag: "1 · Target Compaction",
+        tag: "Layer 1: Target Compaction",
         desc: "Autocompactable ./target manager that purges obsolete build units across repeated agent commits (up to 92% disk savings).",
         rule: "Subcommand wrapper (not RUSTC_WRAPPER), so it can run alongside kache.",
         cmd: "cargo install --git https://github.com/leostera/cargo-gc --locked\ncargo gc test",
@@ -638,7 +674,7 @@
         id: "rust-cache",
         name: "Swatinem/rust-cache",
         layer: "cache",
-        tag: "1 · GitHub Actions",
+        tag: "Layer 1: GitHub Actions",
         desc: "Smart GitHub Actions cache for ~/.cargo and target/ keyed on rustc version, Cargo.toml, and Cargo.lock.",
         rule: "Always place after dtolnay/rust-toolchain so cache keys capture the active compiler version.",
         cmd: "- uses: dtolnay/rust-toolchain@stable\n- uses: Swatinem/rust-cache@v2",
@@ -648,7 +684,7 @@
         id: "blaze",
         name: "blaze (ex ra-jit)",
         layer: "fast",
-        tag: "2 · Incremental MIR",
+        tag: "Layer 2: Incremental MIR",
         desc: "Experimental incremental compiler (formerly ra-jit) compiling changed functions from rust-analyzer MIR via Cranelift/LLVM tiers.",
         rule: "Supports Apple Silicon macOS and Linux x86_64/ARM64. Fall back to cargo check on Windows or unsupported macros.",
         cmd: "curl -fsSL https://ix.dev/blaze | sh\nblaze check && blaze test",
@@ -658,7 +694,7 @@
         id: "relax",
         name: "makepad/relax",
         layer: "fast",
-        tag: "2 · Live JIT",
+        tag: "Layer 2: Live JIT",
         desc: "Live Rust JIT compiler and runtime that compiles packages from source and hot-patches edited functions into a running process.",
         rule: "Best for interactive/Makepad inner loops where avoiding process restarts saves iteration time.",
         cmd: "git clone https://github.com/makepad/relax.git\nrelax test <pkg> --test <name> --live",
@@ -668,7 +704,7 @@
         id: "cranelift",
         name: "rustc_codegen_cranelift",
         layer: "fast",
-        tag: "2 · Fast Dev Codegen",
+        tag: "Layer 2: Fast Dev Codegen",
         desc: "Alternative nightly Rust codegen backend replacing LLVM with Cranelift for faster debug builds.",
         rule: "Nightly toolchain only; keep release builds on standard LLVM.",
         cmd: "rustup component add rustc-codegen-cranelift-preview --toolchain nightly\nCARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift cargo +nightly build -Zcodegen-backend",
@@ -678,7 +714,7 @@
         id: "nextest",
         name: "bacon & cargo-nextest",
         layer: "fast",
-        tag: "2 · Production Loop",
+        tag: "Layer 2: Production Loop",
         desc: "Default stable inner loop: background clippy/test watcher paired with isolated per-process test execution.",
         rule: "cargo-nextest does not run doctests; always run cargo test --doc separately.",
         cmd: "cargo nextest run && cargo test --doc",
@@ -688,7 +724,7 @@
         id: "beautiful-rust",
         name: "BeautifulRust",
         layer: "lint",
-        tag: "3 · Idiomatic Lints",
+        tag: "Layer 3: Idiomatic Lints",
         desc: "Agent skills and Clippy rules banning boolean parameters (max-fn-params-bools = 0), prod .unwrap(), and undocumented unsafe.",
         rule: "Scaffolded automatically via ohmyrust init.mjs into clippy.toml and Cargo.toml [lints].",
         cmd: "node skills/ohmyrust/scripts/init.mjs --cwd . --apply",
@@ -698,7 +734,7 @@
         id: "deny-miri",
         name: "cargo-deny, machete & miri",
         layer: "lint",
-        tag: "3 · Supply Chain & UB",
+        tag: "Layer 3: Supply Chain & UB",
         desc: "Checks licenses/advisories (cargo-deny), prunes dead Cargo.toml deps (cargo-machete), and verifies unsafe blocks for UB (miri).",
         rule: "Run cargo +nightly miri test whenever unsafe code is added or modified.",
         cmd: "cargo deny check && cargo machete",
@@ -708,7 +744,7 @@
         id: "fast-anything",
         name: "fast-anything",
         layer: "port",
-        tag: "4 · Hot-Path Porting",
+        tag: "Layer 4: Hot-Path Porting",
         desc: "Profiles Python/JS/TS/Go/Ruby/C apps, ports only the slow 5% to Rust, and replays real calls to verify parity.",
         rule: "Use when speeding up an existing app; use rust-anything for full piece-by-piece migration.",
         cmd: "cargo install fast-anything\nfast-anything go --agent claude -- python app.py",
@@ -718,7 +754,7 @@
         id: "rust-anything",
         name: "rust-anything",
         layer: "port",
-        tag: "4 · Full Migration",
+        tag: "Layer 4: Full Migration",
         desc: "Rewrites modules or apps piece-by-piece in Rust while recording inputs, throws, and stdout to prove behavioral parity.",
         rule: "Always verify with diff/gate before toggling callers to the Rust module.",
         cmd: "cargo install rust-anything\nrust-anything setup",
@@ -728,7 +764,7 @@
         id: "rune",
         name: "anomalyco/rune",
         layer: "gui",
-        tag: "5 · Headless GPU GUI",
+        tag: "Layer 5: Headless GPU GUI",
         desc: "Native GPU UI framework (Metal/wgpu, Taffy, Parley) with headless mode so agents inspect AccessKit trees and render PNGs.",
         rule: "Pre-release: pin a specific dev git rev in Cargo.toml. Do not confuse with rune-rs/rune scripting crate.",
         cmd: "rune = { git = \"https://github.com/anomalyco/rune\", rev = \"<dev-commit>\" }",
@@ -828,7 +864,7 @@
         </div>
         <div class="detail-footer">
           <span>ID: #${active.id}</span>
-          <a href="${active.url}" target="_blank" rel="noopener">Open Repository →</a>
+          <a href="${active.url}" target="_blank" rel="noopener">Open Repository</a>
         </div>`;
 
       detailEl.querySelector("pre").textContent = active.cmd;
