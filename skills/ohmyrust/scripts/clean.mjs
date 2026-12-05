@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 function parseArgs(argv) {
   const opts = { cwd: process.cwd(), apply: false, json: false };
@@ -95,7 +96,7 @@ export function runClean(opts = { cwd: process.cwd(), apply: false }) {
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   const report = runClean(opts);

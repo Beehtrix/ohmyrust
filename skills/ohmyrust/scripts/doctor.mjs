@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 function parseArgs(argv) {
   const opts = { cwd: process.cwd(), json: false };
@@ -109,6 +110,16 @@ function inspectProject(cwd) {
     }
   }
 
+  let projectMemory = null;
+  const memoryRaw = readTextSafe(path.join(cwd, ".ohmyrust", "project.json"));
+  if (memoryRaw) {
+    try {
+      projectMemory = JSON.parse(memoryRaw);
+    } catch {
+      projectMemory = { parse_error: true };
+    }
+  }
+
   return {
     cwd,
     is_rust_project: hasCargoToml,
@@ -121,6 +132,7 @@ function inspectProject(cwd) {
     has_deny_toml: hasDenyToml,
     has_justfile: hasJustfile,
     ci_cache: ciCache,
+    project_memory: projectMemory,
     rustc_wrappers: wrapperSources,
     rustc_wrapper_conflict: wrapperConflict,
   };
@@ -249,7 +261,7 @@ function formatHuman(report) {
   return lines.join("\n");
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   const report = runDoctor(opts);

@@ -283,3 +283,103 @@ test("scaffolded cli and lib Rust files pass rustfmt --check", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("audit resets #[cfg(test)] scope after test block/use and ignores comments/strings", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-cfgtest-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "src"));
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "lib.rs"),
+      [
+        "#[cfg(test)]",
+        "use std::fmt::Debug;",
+        "",
+        "#[cfg(test)]",
+        "mod tests {",
+        "    fn ok() {",
+        "        let _ = Some(1).unwrap();",
+        "        let _ = vec![1].clone().clone().clone().clone().clone().clone().clone().clone();",
+        "    }",
+        "}",
+        "",
+        "pub fn safe_comment_and_string() -> &'static str {",
+        '    let _s = "never call .unwrap() in prod"; // also .unwrap() in comment',
+        '    "ok"',
+        "}",
+        "",
+        "pub fn real_prod_bug_after_tests() -> usize {",
+        "    Some(42).unwrap()",
+        "}",
+      ].join("\n")
+    );
+
+    const report = runAudit({ cwd: tmpDir });
+    assert.equal(report.status, "fail");
+    assert.equal(report.errors, 1);
+    assert.equal(report.warnings, 0);
+    assert.equal(report.findings[0].rule, "PROD_UNWRAP");
+    assert.equal(report.findings[0].line, 18);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("audit inspects workspace member Cargo.toml and --strict fails on warnings", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-ws-audit-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "Cargo.toml"), '[workspace]\nmembers = ["crates/sub"]\n');
+    fs.mkdirSync(path.join(tmpDir, "crates", "sub", "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "crates", "sub", "Cargo.toml"),
+      '[package]\nname = "sub"\nversion = "0.1.0"\n[dependencies]\nrune = { git = "https://github.com/anomalyco/rune" }\n'
+    );
+    fs.writeFileSync(path.join(tmpDir, "crates", "sub", "src", "lib.rs"), "pub fn ok() -> u8 { 1 }\n");
+
+    const normal = runAudit({ cwd: tmpDir, strict: false });
+    assert.equal(normal.status, "warn");
+    assert.equal(normal.exit_code, 0);
+    assert.ok(normal.findings.some((f) => f.rule === "UNPINNED_GIT_DEP" && f.file === "crates/sub/Cargo.toml"));
+
+    const strict = runAudit({ cwd: tmpDir, strict: true });
+    assert.equal(strict.status, "fail");
+    assert.equal(strict.exit_code, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("scaffold rejects path traversal and init rejects invalid linker/ci", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-sec-"));
+  try {
+    const badName = scaffoldProject({ kind: "cli", name: "../escape", dir: tmpDir });
+    assert.equal(badName.status, "error");
+    assert.equal(badName.exit_code, 2);
+
+    fs.writeFileSync(path.join(tmpDir, "Cargo.toml"), '[package]\nname = "x"\nversion = "0.1.0"\n');
+    const badLinker = planInit({ cwd: tmpDir, linker: "invalid" });
+    assert.equal(badLinker.status, "error");
+    assert.equal(badLinker.exit_code, 2);
+
+    const badCi = planInit({ cwd: tmpDir, ci: "gitlab" });
+    assert.equal(badCi.status, "error");
+    assert.equal(badCi.exit_code, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("gate passes end-to-end on a real zero-dep binary Rust crate (no doctest crash)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-e2e-"));
+  try {
+    const app = scaffoldProject({ kind: "rune-gui", name: "e2e-bin", dir: tmpDir });
+    assert.equal(app.status, "ok");
+
+    const report = runGate({ cwd: app.path });
+    assert.equal(report.status, "pass", JSON.stringify(report, null, 2));
+    assert.equal(report.exit_code, 0);
+    assert.equal(report.score, 100);
+    assert.equal(report.gates.some((g) => g.name === "doctest"), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

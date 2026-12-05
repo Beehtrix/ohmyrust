@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { runAudit } from "./audit.mjs";
 
 function parseArgs(argv) {
@@ -81,9 +82,17 @@ export function runGate(opts = { cwd: process.cwd(), timeoutMs: 120000 }) {
     runCheck("clippy", "cargo", ["clippy", "--all-targets", "--all-features", "--", "-D", "warnings"], cwd, timeoutMs)
   );
 
+  const cargoToml = fs.readFileSync(path.join(cwd, "Cargo.toml"), "utf8");
+  const hasLibOrWorkspace =
+    /\[workspace\]/m.test(cargoToml) ||
+    /\[lib\]/m.test(cargoToml) ||
+    fs.existsSync(path.join(cwd, "src", "lib.rs"));
+
   if (hasBinary("cargo", ["nextest", "--version"])) {
-    gates.push(runCheck("nextest", "cargo", ["nextest", "run"], cwd, timeoutMs));
-    gates.push(runCheck("doctest", "cargo", ["test", "--doc"], cwd, timeoutMs));
+    gates.push(runCheck("nextest", "cargo", ["nextest", "run", "--no-tests=warn"], cwd, timeoutMs));
+    if (hasLibOrWorkspace) {
+      gates.push(runCheck("doctest", "cargo", ["test", "--doc"], cwd, timeoutMs));
+    }
   } else {
     gates.push(runCheck("test", "cargo", ["test"], cwd, timeoutMs));
   }
@@ -112,7 +121,7 @@ export function runGate(opts = { cwd: process.cwd(), timeoutMs: 120000 }) {
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   const report = runGate(opts);

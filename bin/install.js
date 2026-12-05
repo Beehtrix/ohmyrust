@@ -17,6 +17,9 @@ const TARGETS = {
 };
 
 function copyDir(src, dest) {
+  if (fs.existsSync(dest) && path.basename(dest) === "ohmyrust") {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const srcPath = path.join(src, entry.name);

@@ -131,6 +131,7 @@ function buildFiles(kind, name, lintsSnippet) {
       'edition = "2024"',
       "",
       "[dependencies]",
+      'anyhow = "1"',
       'axum = "0.8"',
       'serde = { version = "1", features = ["derive"] }',
       'serde_json = "1"',
@@ -142,7 +143,8 @@ function buildFiles(kind, name, lintsSnippet) {
       lintsSnippet,
     ].join("\n");
     files["src/main.rs"] = [
-      'use axum::{routing::get, Json, Router};',
+      "use anyhow::Result;",
+      "use axum::{Json, Router, routing::get};",
       "use serde::Serialize;",
       "",
       "#[derive(Serialize)]",
@@ -155,7 +157,7 @@ function buildFiles(kind, name, lintsSnippet) {
       "}",
       "",
       "#[tokio::main]",
-      "async fn main() -> Result<(), Box<dyn std::error::Error>> {",
+      "async fn main() -> Result<()> {",
       "    tracing_subscriber::fmt::init();",
       '    let app = Router::new().route("/health", get(health));',
       '    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;',
@@ -192,7 +194,22 @@ function buildFiles(kind, name, lintsSnippet) {
       "workspace = true",
       "",
     ].join("\n");
-    files["crates/core/src/lib.rs"] = `pub fn version() -> &'static str {\n    env!("CARGO_PKG_VERSION")\n}\n`;
+    files["crates/core/src/lib.rs"] = [
+      "pub fn version() -> &'static str {",
+      '    env!("CARGO_PKG_VERSION")',
+      "}",
+      "",
+      "#[cfg(test)]",
+      "mod tests {",
+      "    use super::*;",
+      "",
+      "    #[test]",
+      "    fn version_is_present() {",
+      "        assert!(!version().is_empty());",
+      "    }",
+      "}",
+      "",
+    ].join("\n");
   } else if (kind === "rune-gui") {
     files["Cargo.toml"] = [
       "[package]",
@@ -209,8 +226,22 @@ function buildFiles(kind, name, lintsSnippet) {
     ].join("\n");
     files["src/main.rs"] = [
       `// ${modName}: wire anomalyco/rune App + headless PNG/AccessKit test harness here.`,
+      "fn greeting() -> &'static str {",
+      '    "Pin anomalyco/rune dev rev in Cargo.toml to enable GPU + headless UI."',
+      "}",
+      "",
       "fn main() {",
-      '    println!("Pin anomalyco/rune dev rev in Cargo.toml to enable GPU + headless UI.");',
+      '    println!("{}", greeting());',
+      "}",
+      "",
+      "#[cfg(test)]",
+      "mod tests {",
+      "    use super::*;",
+      "",
+      "    #[test]",
+      "    fn greeting_is_non_empty() {",
+      "        assert!(!greeting().is_empty());",
+      "    }",
       "}",
       "",
     ].join("\n");
@@ -232,6 +263,13 @@ export function scaffoldProject(opts) {
       status: "error",
       exit_code: 2,
       error: "Project name required: scaffold.mjs <kind> <name>",
+    };
+  }
+  if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(opts.name)) {
+    return {
+      status: "error",
+      exit_code: 2,
+      error: `Invalid crate name '${opts.name}'. Use letters, digits, '-' or '_', starting with a letter.`,
     };
   }
 
@@ -267,7 +305,7 @@ export function scaffoldProject(opts) {
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   const res = scaffoldProject(opts);

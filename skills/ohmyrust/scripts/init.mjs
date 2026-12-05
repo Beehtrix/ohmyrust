@@ -34,6 +34,12 @@ export function planInit(opts) {
   if (!fs.existsSync(cargoTomlPath)) {
     return { status: "error", exit_code: 2, error: `No Cargo.toml found in ${cwd}`, actions: [] };
   }
+  if (opts.linker && opts.linker !== "mold" && opts.linker !== "lld") {
+    return { status: "error", exit_code: 2, error: `Invalid --linker '${opts.linker}'. Valid: mold, lld`, actions: [] };
+  }
+  if (opts.ci && opts.ci !== "github") {
+    return { status: "error", exit_code: 2, error: `Invalid --ci '${opts.ci}'. Valid: github`, actions: [] };
+  }
 
   const actions = [];
   const filesToCopy = [
@@ -93,8 +99,10 @@ export function planInit(opts) {
       actions.push({ type: "skip", path: cargoConfigPath, reason: "already exists" });
     } else {
       const ldFlag = opts.linker === "mold" ? "-fuse-ld=mold" : "-fuse-ld=lld";
+      const targetTriple =
+        process.arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
       const content = [
-        "[target.x86_64-unknown-linux-gnu]",
+        `[target.${targetTriple}]`,
         'linker = "clang"',
         `rustflags = ["-C", "link-arg=${ldFlag}"]`,
         "",
@@ -104,7 +112,9 @@ export function planInit(opts) {
   }
 
   const projectMetaPath = path.join(cwd, ".ohmyrust", "project.json");
-  if (!fs.existsSync(projectMetaPath) || opts.force) {
+  if (fs.existsSync(projectMetaPath) && !opts.force) {
+    actions.push({ type: "skip", path: projectMetaPath, reason: "already exists" });
+  } else {
     actions.push({
       type: fs.existsSync(projectMetaPath) ? "overwrite" : "create",
       path: projectMetaPath,
@@ -144,7 +154,7 @@ export function planInit(opts) {
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   const result = planInit(opts);

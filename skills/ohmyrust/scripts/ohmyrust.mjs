@@ -25,7 +25,7 @@ function printHelp() {
       "  new <cli|lib|service|workspace|rune-gui> <name>   Scaffold a lint-clean Rust project",
       "  doctor [--cwd <dir>] [--json]                     Audit toolchain, wrappers, and Cargo.toml",
       "  init [--cwd <dir>] [--apply] [--linker mold]      Scaffold clippy.toml, [lints], deny.toml, CI",
-      "  audit [--cwd <dir>] [--json]                      Zero-compile 11-rule static scan + 0-100 score",
+      "  audit [--cwd <dir>] [--strict] [--json]           Zero-compile 12-rule static scan + 0-100 score",
       "  clean [--cwd <dir>] [--apply] [--json]            Measure and compact ./target via cargo-gc/steward",
       "  gate [--cwd <dir>] [--json]                       Run audit + fmt + clippy + test + deny + machete",
     ].join("\n")
