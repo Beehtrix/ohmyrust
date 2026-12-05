@@ -13,14 +13,54 @@
     :root {
       --paper: #fafaf7;
       --surface: #f1f0eb;
+      --card-bg: #ffffff;
       --ink: #141412;
       --muted: #575650;
+      --selected-muted: #d6d4cc;
       --line: #dad8cf;
-      --accent: #d94826;
+      --accent: #c93d1c;
       --accent-ink: #ffffff;
+      --code-bg: #141412;
+      --code-ink: #fafaf7;
+      --copy-bg: #2b2b27;
+      --copy-border: #4a4942;
       --sans: "Archivo", system-ui, -apple-system, sans-serif;
       --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
       --focus: 2px solid var(--accent);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --paper: #121210;
+        --surface: #1b1b18;
+        --card-bg: #161613;
+        --ink: #f2f1eb;
+        --muted: #a6a49a;
+        --selected-muted: #575650;
+        --line: #2d2c27;
+        --accent: #ee6c4d;
+        --accent-ink: #121210;
+        --code-bg: #0b0b09;
+        --code-ink: #f2f1eb;
+        --copy-bg: #23231f;
+        --copy-border: #3d3c36;
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --paper: #121210;
+      --surface: #1b1b18;
+      --card-bg: #161613;
+      --ink: #f2f1eb;
+      --muted: #a6a49a;
+      --selected-muted: #575650;
+      --line: #2d2c27;
+      --accent: #ee6c4d;
+      --accent-ink: #121210;
+      --code-bg: #0b0b09;
+      --code-ink: #f2f1eb;
+      --copy-bg: #23231f;
+      --copy-border: #3d3c36;
     }
 
     * { box-sizing: border-box; }
@@ -81,7 +121,7 @@
     .top-nav {
       display: flex;
       align-items: center;
-      gap: 20px;
+      gap: 14px;
       font-size: 13px;
       font-family: var(--mono);
     }
@@ -92,6 +132,18 @@
     }
 
     .top-nav a:hover { color: var(--ink); }
+
+    .theme-btn {
+      min-height: 34px;
+      padding: 6px 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 2px;
+      cursor: pointer;
+    }
 
     .top-cta {
       padding: 6px 12px;
@@ -144,7 +196,7 @@
       font-family: var(--mono);
       font-size: 13px;
       color: var(--ink);
-      background: #ffffff;
+      background: var(--card-bg);
       border: 1px solid var(--ink);
       border-radius: 2px;
     }
@@ -177,7 +229,7 @@
       display: grid;
       grid-template-columns: minmax(260px, 340px) 1fr;
       border: 1px solid var(--ink);
-      background: #ffffff;
+      background: var(--card-bg);
       min-height: 440px;
     }
 
@@ -224,7 +276,7 @@
     }
 
     .index-item[aria-selected="true"] .index-cat {
-      color: #d6d4cc;
+      color: var(--selected-muted);
     }
 
     .detail-pane {
@@ -233,6 +285,7 @@
       flex-direction: column;
       justify-content: space-between;
       gap: 20px;
+      min-width: 0;
     }
 
     .detail-meta {
@@ -273,8 +326,9 @@
     pre {
       margin: 0;
       padding: 14px 72px 14px 16px;
-      background: var(--ink);
-      color: var(--paper);
+      background: var(--code-bg);
+      color: var(--code-ink);
+      border: 1px solid var(--line);
       font-family: var(--mono);
       font-size: 12.5px;
       line-height: 1.5;
@@ -289,9 +343,9 @@
       padding: 4px 10px;
       font-family: var(--mono);
       font-size: 11px;
-      background: #2b2b27;
-      color: var(--paper);
-      border: 1px solid #4a4942;
+      background: var(--copy-bg);
+      color: var(--code-ink);
+      border: 1px solid var(--copy-border);
       border-radius: 2px;
       cursor: pointer;
     }
@@ -422,10 +476,21 @@
     }
 
     @media (max-width: 800px) {
+      .wrap { padding: 0 16px; }
       .split-pane { grid-template-columns: 1fr; }
-      .index-rail { border-right: 0; border-bottom: 1px solid var(--line); max-height: 240px; }
-      .spread { grid-template-columns: 1fr; }
+      .index-rail { border-right: 0; border-bottom: 1px solid var(--line); max-height: 210px; }
+      .detail-pane { padding: 18px 16px; }
+      .spread { grid-template-columns: 1fr; gap: 24px; }
       .top-nav a:not(.top-cta) { display: none; }
+    }
+
+    @media (max-width: 640px) {
+      .filter-btn { height: 44px; padding: 0 11px; }
+      .theme-btn { min-height: 44px; padding: 8px 12px; }
+      .ledger thead { display: none; }
+      .ledger, .ledger tbody, .ledger tr, .ledger td { display: block; width: 100%; }
+      .ledger tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+      .ledger td { padding: 4px 0; border-bottom: 0; overflow-wrap: anywhere; }
     }
   </style>
 </head>
@@ -439,6 +504,7 @@
       <nav class="top-nav" aria-label="Primary">
         <a href="#workflow">CLI Workflow</a>
         <a href="#install">Install</a>
+        <button id="theme-toggle" class="theme-btn" type="button" aria-label="Toggle dark mode">Theme</button>
         <a href="https://github.com/agnogad/ohmyrust" class="top-cta">GitHub →</a>
       </nav>
     </div>
@@ -796,6 +862,30 @@
         setTimeout(() => { btn.textContent = "Copy"; }, 1400);
       });
     });
+
+    const themeBtn = document.getElementById("theme-toggle");
+    const rootEl = document.documentElement;
+    const savedTheme = localStorage.getItem("ohmyrust-theme");
+    if (savedTheme === "dark" || savedTheme === "light") {
+      rootEl.dataset.theme = savedTheme;
+    }
+
+    function currentTheme() {
+      if (rootEl.dataset.theme) return rootEl.dataset.theme;
+      return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+
+    function syncThemeLabel() {
+      themeBtn.textContent = currentTheme() === "dark" ? "Light" : "Dark";
+    }
+
+    themeBtn.addEventListener("click", () => {
+      const next = currentTheme() === "dark" ? "light" : "dark";
+      rootEl.dataset.theme = next;
+      localStorage.setItem("ohmyrust-theme", next);
+      syncThemeLabel();
+    });
+    syncThemeLabel();
 
     render();
   </script>
