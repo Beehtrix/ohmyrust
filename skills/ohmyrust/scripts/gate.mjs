@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+function parseArgs(argv) {
+  const opts = { cwd: process.cwd(), json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--json") opts.json = true;
+    else if (arg === "--cwd" && argv[i + 1]) {
+      opts.cwd = path.resolve(argv[i + 1]);
+      i += 1;
+    }
+  }
+  return opts;
+}
+
+function hasBinary(cmd, args) {
+  const res = spawnSync(cmd, args, { stdio: "ignore", timeout: 4000 });
+  return res.status === 0;
+}
+
+function runCheck(name, cmd, args, cwd) {
+  const start = Date.now();
+  const res = spawnSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
+  const duration_ms = Date.now() - start;
+  return {
+    name,
+    command: `${cmd} ${args.join(" ")}`,
+    status: res.status === 0 ? "pass" : "fail",
+    exit_code: res.status ?? 1,
+    duration_ms,
+    output: res.status === 0 ? "" : (res.stderr || res.stdout || "").trim().slice(-1500),
+  };
+}
+
+export function runGate(opts = { cwd: process.cwd() }) {
+  const cwd = path.resolve(opts.cwd || process.cwd());
+  if (!fs.existsSync(path.join(cwd, "Cargo.toml"))) {
+    return {
+      status: "fail",
+      exit_code: 2,
+      cwd,
+      error: `No Cargo.toml in ${cwd}`,
+      gates: [],
+    };
+  }
+
+  const gates = [];
+  gates.push(runCheck("fmt", "cargo", ["fmt", "--check"], cwd));
+  gates.push(
+    runCheck("clippy", "cargo", ["clippy", "--all-targets", "--all-features", "--", "-D", "warnings"], cwd)
+  );
+
+  if (hasBinary("cargo", ["nextest", "--version"])) {
+    gates.push(runCheck("nextest", "cargo", ["nextest", "run"], cwd));
+    gates.push(runCheck("doctest", "cargo", ["test", "--doc"], cwd));
+  } else {
+    gates.push(runCheck("test", "cargo", ["test"], cwd));
+  }
+
+  if (fs.existsSync(path.join(cwd, "deny.toml"))) {
+    if (hasBinary("cargo", ["deny", "--version"])) {
+      gates.push(runCheck("deny", "cargo", ["deny", "check"], cwd));
+    } else {
+      gates.push({ name: "deny", status: "degraded", reason: "cargo-deny not installed" });
+    }
+  }
+
+  if (hasBinary("cargo", ["machete", "--version"])) {
+    gates.push(runCheck("machete", "cargo", ["machete"], cwd));
+  } else {
+    gates.push({ name: "machete", status: "degraded", reason: "cargo-machete not installed" });
+  }
+
+  const failed = gates.some((g) => g.status === "fail");
+  return {
+    status: failed ? "fail" : "pass",
+    exit_code: failed ? 2 : 0,
+    cwd,
+    gates,
+  };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+if (isMain) {
+  const opts = parseArgs(process.argv.slice(2));
+  const report = runGate(opts);
+  if (opts.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else if (report.error) {
+    console.error(`Error: ${report.error}`);
+  } else {
+    console.log(`ohmyrust gate — ${report.status.toUpperCase()} (${report.cwd})`);
+    for (const g of report.gates) {
+      const extra = g.reason ? ` (${g.reason})` : g.duration_ms != null ? ` (${g.duration_ms}ms)` : "";
+      console.log(`  - ${g.name}: ${g.status.toUpperCase()}${extra}`);
+      if (g.output) console.log(g.output);
+    }
+  }
+  process.exit(report.exit_code);
+}

@@ -1,0 +1,13 @@
+{
+  "name": "ohmyrust",
+  "owner": {
+    "name": "ohmyrust"
+  },
+  "plugins": [
+    {
+      "name": "ohmyrust",
+      "source": "./",
+      "description": "Rust AI agent tooling, build cache, fast iteration, lints, and migration skill."
+    }
+  ]
+}

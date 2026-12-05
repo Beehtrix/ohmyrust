@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ASSETS_DIR = path.resolve(__dirname, "..", "assets");
+
+function parseArgs(argv) {
+  const opts = { cwd: process.cwd(), apply: false, force: false, json: false, linker: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--apply") opts.apply = true;
+    else if (arg === "--dry-run") opts.apply = false;
+    else if (arg === "--force") opts.force = true;
+    else if (arg === "--json") opts.json = true;
+    else if (arg === "--cwd" && argv[i + 1]) {
+      opts.cwd = path.resolve(argv[i + 1]);
+      i += 1;
+    } else if (arg === "--linker" && argv[i + 1]) {
+      opts.linker = argv[i + 1];
+      i += 1;
+    }
+  }
+  return opts;
+}
+
+export function planInit(opts) {
+  const cwd = path.resolve(opts.cwd || process.cwd());
+  const cargoTomlPath = path.join(cwd, "Cargo.toml");
+  if (!fs.existsSync(cargoTomlPath)) {
+    return { status: "error", exit_code: 2, error: `No Cargo.toml found in ${cwd}`, actions: [] };
+  }
+
+  const actions = [];
+  const filesToCopy = [
+    { asset: "clippy.toml", target: path.join(cwd, "clippy.toml") },
+    { asset: "deny.toml", target: path.join(cwd, "deny.toml") },
+    { asset: "justfile", target: path.join(cwd, "justfile") },
+  ];
+
+  for (const item of filesToCopy) {
+    const exists = fs.existsSync(item.target);
+    if (exists && !opts.force) {
+      actions.push({ type: "skip", path: item.target, reason: "already exists" });
+    } else {
+      actions.push({
+        type: exists ? "overwrite" : "create",
+        path: item.target,
+        content: fs.readFileSync(path.join(ASSETS_DIR, item.asset), "utf8"),
+      });
+    }
+  }
+
+  const cargoToml = fs.readFileSync(cargoTomlPath, "utf8");
+  const hasLints = /\[lints\./m.test(cargoToml) || /\[workspace\.lints/m.test(cargoToml);
+  if (!hasLints) {
+    const lintsSnippet = fs.readFileSync(path.join(ASSETS_DIR, "lints.toml"), "utf8");
+    actions.push({
+      type: "append",
+      path: cargoTomlPath,
+      content: `\n${lintsSnippet}`,
+    });
+  } else {
+    actions.push({ type: "skip", path: cargoTomlPath, reason: "[lints] already present" });
+  }
+
+  if (opts.linker === "mold" || opts.linker === "lld") {
+    const cargoConfigPath = path.join(cwd, ".cargo", "config.toml");
+    if (fs.existsSync(cargoConfigPath) && !opts.force) {
+      actions.push({ type: "skip", path: cargoConfigPath, reason: "already exists" });
+    } else {
+      const ldFlag = opts.linker === "mold" ? "-fuse-ld=mold" : "-fuse-ld=lld";
+      const content = [
+        "[target.x86_64-unknown-linux-gnu]",
+        'linker = "clang"',
+        `rustflags = ["-C", "link-arg=${ldFlag}"]`,
+        "",
+      ].join("\n");
+      actions.push({ type: fs.existsSync(cargoConfigPath) ? "overwrite" : "create", path: cargoConfigPath, content });
+    }
+  }
+
+  if (opts.apply) {
+    for (const action of actions) {
+      if (action.type === "skip") continue;
+      fs.mkdirSync(path.dirname(action.path), { recursive: true });
+      if (action.type === "append") {
+        fs.appendFileSync(action.path, action.content, "utf8");
+      } else {
+        fs.writeFileSync(action.path, action.content, "utf8");
+      }
+    }
+  }
+
+  return {
+    status: "ok",
+    exit_code: 0,
+    applied: Boolean(opts.apply),
+    cwd,
+    actions: actions.map(({ type, path: p, reason }) => ({ type, path: p, ...(reason ? { reason } : {}) })),
+  };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+if (isMain) {
+  const opts = parseArgs(process.argv.slice(2));
+  const result = planInit(opts);
+  if (opts.json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else if (result.status === "error") {
+    console.error(`Error: ${result.error}`);
+  } else {
+    console.log(`ohmyrust init (${result.applied ? "APPLIED" : "DRY-RUN"}) — ${result.cwd}`);
+    for (const a of result.actions) {
+      console.log(`  - ${a.type.toUpperCase()}: ${a.path}${a.reason ? ` (${a.reason})` : ""}`);
+    }
+  }
+  process.exit(result.exit_code);
+}

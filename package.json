@@ -1,0 +1,38 @@
+{
+  "name": "ohmyrust",
+  "version": "0.1.0",
+  "description": "AI agent skill for starting, developing, caching, linting, testing, and porting Rust projects with the right tools, crates, and sub-skills.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "ohmyrust": "./bin/install.js"
+  },
+  "files": [
+    "bin/",
+    "docs/",
+    "skills/",
+    ".claude-plugin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "doctor": "node skills/ohmyrust/scripts/doctor.mjs",
+    "init": "node skills/ohmyrust/scripts/init.mjs",
+    "gate": "node skills/ohmyrust/scripts/gate.mjs"
+  },
+  "keywords": [
+    "agent-skill",
+    "rust",
+    "cargo",
+    "claude-code",
+    "codex",
+    "cursor",
+    "antigravity",
+    "gemini-cli",
+    "opencode"
+  ]
+}

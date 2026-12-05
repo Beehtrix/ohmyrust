@@ -1,0 +1,8 @@
+{
+  "name": "ohmyrust",
+  "version": "0.1.0",
+  "description": "AI agent skill for choosing and configuring the right Rust tools, build caches, JIT/incremental compilers, lints, crates, and migration workflows.",
+  "skills": [
+    "skills/ohmyrust"
+  ]
+}
