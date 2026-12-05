@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { runAudit } from "./audit.mjs";
 
 function parseArgs(argv) {
   const opts = { cwd: process.cwd(), json: false };
@@ -48,6 +49,22 @@ export function runGate(opts = { cwd: process.cwd() }) {
   }
 
   const gates = [];
+  const auditReport = runAudit({ cwd });
+  gates.push({
+    name: "static_audit",
+    status: auditReport.errors > 0 ? "fail" : "pass",
+    errors: auditReport.errors,
+    warnings: auditReport.warnings,
+    ...(auditReport.errors > 0
+      ? {
+          output: auditReport.findings
+            .filter((f) => f.severity === "error")
+            .slice(0, 10)
+            .map((f) => `${f.file}:${f.line} [${f.rule}] ${f.message}`)
+            .join("\n"),
+        }
+      : {}),
+  });
   gates.push(runCheck("fmt", "cargo", ["fmt", "--check"], cwd));
   gates.push(
     runCheck("clippy", "cargo", ["clippy", "--all-targets", "--all-features", "--", "-D", "warnings"], cwd)

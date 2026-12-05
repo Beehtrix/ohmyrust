@@ -7,6 +7,7 @@
 <p align="center">
   <strong>The Rust AI-agent skill &amp; deterministic CLI toolkit for starting, caching, linting, testing, and porting Rust projects.</strong><br>
   Stop coding agents from stacking conflicting wrappers, bloating <code>./target</code>, cloning around the borrow checker, or shipping <code>.unwrap()</code> in production.<br>
+  <a href="https://agnogad.github.io/ohmyrust/"><strong>Live Docs →</strong></a> ·
   <a href="#install"><strong>Install</strong></a> ·
   <a href="#tool-matrix"><strong>Tool Matrix</strong></a> ·
   <a href="#standalone-cli-tools-zero-ai-required"><strong>CLI Tools</strong></a> ·
@@ -17,8 +18,8 @@
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="Zero dependencies">
   <img src="https://img.shields.io/badge/layers-5-d9532f" alt="5 tooling layers">
-  <img src="https://img.shields.io/badge/cli%20tools-3-161614" alt="3 CLI tools">
-  <img src="https://img.shields.io/badge/references-6-d9532f" alt="6 reference guides">
+  <img src="https://img.shields.io/badge/cli%20tools-4-161614" alt="4 CLI tools">
+  <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 reference guides">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6 coding agents">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MIT license"></a>
 </p>
@@ -49,7 +50,7 @@ AI coding agents can write Rust that compiles—yet still burn context and disk 
 | **2. Fast Inner Loop &amp; Testing** | [`indexable-inc/blaze`](https://github.com/indexable-inc/blaze) (ex-`ra-jit`) · [`makepad/relax`](https://github.com/makepad/relax) · `rustc_codegen_cranelift` · `bacon` · `cargo-nextest` · `cargo-llvm-cov` · `cargo-mutants` · `cargo-hakari` | MIR/JIT incremental builds, live hot-patching, Cranelift dev codegen, isolated tests, coverage &amp; mutation feedback | [`fast-iteration.md`](skills/ohmyrust/references/fast-iteration.md) |
 | **3. Idiomatic Rust, Pitfalls &amp; Lints** | [`morganlinton/BeautifulRust`](https://github.com/morganlinton/BeautifulRust) · `cargo-deny` · `cargo-audit` · `cargo-machete` · `miri` | `max-fn-params-bools = 0`, no prod `.unwrap()`, `// SAFETY:` &amp; `reason = "..."`, `await_holding_lock = "deny"`, UB &amp; supply-chain checks | [`idiomatic-and-lints.md`](skills/ohmyrust/references/idiomatic-and-lints.md) · [`agent-pitfalls.md`](skills/ohmyrust/references/agent-pitfalls.md) |
 | **4. Porting to Rust** | [`EL4CTEO/fast-anything`](https://github.com/EL4CTEO/fast-anything) · [`erkamyaman/rust-anything`](https://github.com/erkamyaman/rust-anything) | Profile &amp; rewrite the slow 5% (`fast-anything`) or migrate modules piece-by-piece with recorded parity checks (`rust-anything`) | [`porting-to-rust.md`](skills/ohmyrust/references/porting-to-rust.md) |
-| **5. Crate Stack &amp; GPU GUI** | `thiserror` / `anyhow` · `tokio` · `clap` · `serde` · `axum` · `reqwest` · `tracing` · `blake3` · `rayon` · [`anomalyco/rune`](https://github.com/anomalyco/rune) | Battle-tested ecosystem defaults + headless-first GPU GUI (`rune-kit`, Metal/`wgpu`, AccessKit tree &amp; PNG verification) | [`crate-stack.md`](skills/ohmyrust/references/crate-stack.md) |
+| **5. Crate Stack, Blueprints &amp; GPU GUI** | `thiserror` / `anyhow` · `tokio` · `clap` · `serde` · `axum` · `reqwest` · `tracing` · `blake3` · `rayon` · [`anomalyco/rune`](https://github.com/anomalyco/rune) | Battle-tested ecosystem defaults, 5 starter blueprints, and headless-first GPU GUI (`rune-kit`, Metal/`wgpu`, AccessKit tree &amp; PNG verification) | [`crate-stack.md`](skills/ohmyrust/references/crate-stack.md) · [`project-templates.md`](skills/ohmyrust/references/project-templates.md) |
 
 ---
 
@@ -92,22 +93,30 @@ node skills/ohmyrust/scripts/doctor.mjs --json --cwd /path/to/rust-project
 
 Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`), `RUSTC_WRAPPER` conflicts, and project config files.
 
-### 2. `init.mjs` — Scaffold Lints, `deny.toml`, `justfile` &amp; Linker
+### 2. `init.mjs` — Scaffold Lints, `deny.toml`, `justfile`, CI &amp; Linker
 
 ```bash
 node skills/ohmyrust/scripts/init.mjs --cwd /path/to/rust-project --dry-run
-node skills/ohmyrust/scripts/init.mjs --cwd /path/to/rust-project --apply --linker mold
+node skills/ohmyrust/scripts/init.mjs --cwd /path/to/rust-project --apply --linker mold --ci github
 ```
 
-Idempotently adds [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.toml`](skills/ohmyrust/assets/deny.toml), [`justfile`](skills/ohmyrust/assets/justfile), `[lints]` ([`lints.toml`](skills/ohmyrust/assets/lints.toml)) into `Cargo.toml`, and optional `.cargo/config.toml` (`mold` or `lld`) without overwriting existing files unless `--force` is passed.
+Idempotently adds [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.toml`](skills/ohmyrust/assets/deny.toml), [`justfile`](skills/ohmyrust/assets/justfile), `[lints]` / `[workspace.lints]` ([`lints.toml`](skills/ohmyrust/assets/lints.toml)) into `Cargo.toml`, optional `.github/workflows/ci.yml` ([`ci.yml`](skills/ohmyrust/assets/ci.yml)), and optional `.cargo/config.toml` (`mold` or `lld`).
 
-### 3. `gate.mjs` — Run the Verification Gate
+### 3. `audit.mjs` — Zero-Compile Static Anti-Pattern Scan
+
+```bash
+node skills/ohmyrust/scripts/audit.mjs --cwd /path/to/rust-project --json
+```
+
+Scans `.rs` files in milliseconds for `PROD_UNWRAP`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, and `BLOCKING_IN_ASYNC_FILE` (exempting `#[cfg(test)]` and `tests/`).
+
+### 4. `gate.mjs` — Run the Verification Gate
 
 ```bash
 node skills/ohmyrust/scripts/gate.mjs --cwd /path/to/rust-project --json
 ```
 
-Runs `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete`—reporting `pass`, `fail`, or `degraded` per gate.
+Runs `audit.mjs`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete`—reporting `pass`, `fail`, or `degraded` per gate.
 
 ---
 
@@ -131,9 +140,9 @@ ohmyrust/
 ├── skills/ohmyrust/
 │   ├── SKILL.md             # Tier-2 core instructions & decision router
 │   ├── agents/openai.yaml   # Codex compatibility metadata
-│   ├── assets/              # clippy.toml, lints.toml, deny.toml, justfile
-│   ├── references/          # Tier-3 deep guides (6 files)
-│   └── scripts/             # doctor.mjs, init.mjs, gate.mjs
+│   ├── assets/              # clippy.toml, lints.toml, deny.toml, justfile, ci.yml
+│   ├── references/          # Tier-3 deep guides (7 files)
+│   └── scripts/             # doctor.mjs, init.mjs, audit.mjs, gate.mjs
 └── test/doctor.test.mjs     # Node test suite
 ```
 

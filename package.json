@@ -4,6 +4,11 @@
   "description": "AI agent skill for starting, developing, caching, linting, testing, and porting Rust projects with the right tools, crates, and sub-skills.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://agnogad.github.io/ohmyrust/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/agnogad/ohmyrust.git"
+  },
   "bin": {
     "ohmyrust": "./bin/install.js"
   },
@@ -22,6 +27,7 @@
     "test": "node --test test/*.test.mjs",
     "doctor": "node skills/ohmyrust/scripts/doctor.mjs",
     "init": "node skills/ohmyrust/scripts/init.mjs",
+    "audit": "node skills/ohmyrust/scripts/audit.mjs",
     "gate": "node skills/ohmyrust/scripts/gate.mjs"
   },
   "keywords": [

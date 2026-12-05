@@ -70,6 +70,15 @@ function inspectProject(cwd) {
   const hasLintsSection = Boolean(
     cargoToml && (/\[lints\./m.test(cargoToml) || /\[workspace\.lints/m.test(cargoToml))
   );
+  const isWorkspace = Boolean(cargoToml && /\[workspace\]/m.test(cargoToml));
+  const hasLibTarget = Boolean(
+    cargoToml && (/\[lib\]/m.test(cargoToml) || fs.existsSync(path.join(cwd, "src", "lib.rs")))
+  );
+  const tokioFullInLib = Boolean(
+    hasLibTarget &&
+      cargoToml &&
+      /tokio\s*=\s*\{[^}]*features\s*=\s*\[[^\]]*"full"[^\]]*\]/.test(cargoToml)
+  );
 
   const projectCargoConfig = readTextSafe(path.join(cwd, ".cargo", "config.toml"));
   const homeCargoConfig = readTextSafe(path.join(os.homedir(), ".cargo", "config.toml"));
@@ -103,6 +112,8 @@ function inspectProject(cwd) {
   return {
     cwd,
     is_rust_project: hasCargoToml,
+    is_workspace: isWorkspace,
+    tokio_full_in_lib: tokioFullInLib,
     has_cargo_lock: hasCargoLock,
     has_rust_toolchain: hasRustToolchain,
     has_clippy_toml: hasClippyToml,
@@ -187,6 +198,12 @@ export function runDoctor(opts = { cwd: process.cwd() }) {
     }
     if (!project.has_deny_toml) {
       recommendations.push("Consider deny.toml + cargo-deny for supply-chain checks.");
+    }
+    if (project.tokio_full_in_lib) {
+      recommendations.push("Library crate uses tokio features=[\"full\"]; trim to only required features.");
+    }
+    if (project.is_workspace && !tooling.build_and_cache.cargo_hakari.installed) {
+      recommendations.push("Workspace detected; consider cargo-hakari if feature unification slows builds.");
     }
   }
 

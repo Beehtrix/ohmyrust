@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { runDoctor } from "../skills/ohmyrust/scripts/doctor.mjs";
 import { planInit } from "../skills/ohmyrust/scripts/init.mjs";
+import { runAudit } from "../skills/ohmyrust/scripts/audit.mjs";
 import { runGate } from "../skills/ohmyrust/scripts/gate.mjs";
 
 const SKILL_DIR = path.resolve("skills/ohmyrust");
@@ -32,12 +33,15 @@ test("all referenced Tier-3 files and assets exist", () => {
     "references/agent-pitfalls.md",
     "references/porting-to-rust.md",
     "references/crate-stack.md",
+    "references/project-templates.md",
     "assets/clippy.toml",
     "assets/lints.toml",
     "assets/deny.toml",
     "assets/justfile",
+    "assets/ci.yml",
     "scripts/doctor.mjs",
     "scripts/init.mjs",
+    "scripts/audit.mjs",
     "scripts/gate.mjs",
   ];
   for (const rel of expected) {
@@ -99,6 +103,52 @@ test("gate fails cleanly with exit_code 2 when Cargo.toml is missing", () => {
     const report = runGate({ cwd: tmpDir });
     assert.equal(report.status, "fail");
     assert.equal(report.exit_code, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("audit catches production unwrap and undocumented unsafe while allowing #[cfg(test)]", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-audit-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "src"));
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "lib.rs"),
+      [
+        "pub fn bad() -> usize {",
+        "  let v = Some(1).unwrap();",
+        "  unsafe { v }",
+        "}",
+        "",
+        "#[cfg(test)]",
+        "mod tests {",
+        "  #[test]",
+        "  fn ok_in_test() {",
+        "    assert_eq!(Some(1).unwrap(), 1);",
+        "  }",
+        "}",
+      ].join("\n")
+    );
+
+    const report = runAudit({ cwd: tmpDir });
+    assert.equal(report.status, "fail");
+    assert.equal(report.exit_code, 2);
+    assert.equal(report.errors, 2);
+    assert.ok(report.findings.some((f) => f.rule === "PROD_UNWRAP" && f.line === 2));
+    assert.ok(report.findings.some((f) => f.rule === "UNDOCUMENTED_UNSAFE" && f.line === 3));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("init supports workspace [workspace.lints] and --ci github", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-ws-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "Cargo.toml"), '[workspace]\nmembers = ["crates/a"]\n');
+    const res = planInit({ cwd: tmpDir, apply: true, ci: "github" });
+    assert.equal(res.status, "ok");
+    assert.match(fs.readFileSync(path.join(tmpDir, "Cargo.toml"), "utf8"), /\[workspace\.lints\.clippy\]/);
+    assert.ok(fs.existsSync(path.join(tmpDir, ".github", "workflows", "ci.yml")));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

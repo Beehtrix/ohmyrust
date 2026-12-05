@@ -21,11 +21,17 @@ node scripts/doctor.mjs --json
 - Exit `2`: blocking conflict or missing prerequisite (e.g., multiple `RUSTC_WRAPPER` configs, missing `rustc`/`cargo`).
 - Any tool not installed is reported as `missing` / `degraded`—never assume a tool is available or silently skip a check.
 
-To scaffold `clippy.toml`, `[lints]`, `deny.toml`, `justfile`, and optional linker config into a Rust project:
+To scaffold `clippy.toml`, `[lints]`, `deny.toml`, `justfile`, CI, and optional linker config into a Rust project:
 
 ```bash
-node scripts/init.mjs --cwd <project-root> --dry-run   # preview
-node scripts/init.mjs --cwd <project-root> --apply     # apply
+node scripts/init.mjs --cwd <project-root> --dry-run                    # preview
+node scripts/init.mjs --cwd <project-root> --apply --linker mold --ci github
+```
+
+For an instant zero-compile static anti-pattern scan (`PROD_UNWRAP`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `BLOCKING_IN_ASYNC_FILE`):
+
+```bash
+node scripts/audit.mjs --cwd <project-root> --json
 ```
 
 ## Step 2: Pick One Tool Per Layer (Decision Matrix)
@@ -52,7 +58,7 @@ Do not install everything. Choose based on the project's actual bottleneck:
 - **Profile & rewrite only the slow 5%:** `fast-anything` (`EL4CTEO/fast-anything`) — `fast-anything scan` -> port hot functions -> verify against recorded calls.
 - **Piece-by-piece full module/app migration:** `rust-anything` (`erkamyaman/rust-anything`) — `rust-anything setup`, records inputs/throws/prints, verifies behavioral parity with `diff` / `gate`.
 
-### 5. Crate Selection & GUI -> Read `references/crate-stack.md`
+### 5. Crate Selection, Templates & GUI -> Read `references/crate-stack.md` and `references/project-templates.md`
 - Use battle-tested ecosystem defaults (`thiserror`/`anyhow`, `tokio`, `serde`, `clap`, `axum`, `reqwest`, `tracing`, `blake3`, `rayon`) instead of hand-rolling utilities or guessing obscure crates.
 - **GUI apps:** [`anomalyco/rune`](https://github.com/anomalyco/rune) (`rune-kit`) — native GPU UI (Metal/`wgpu`) with headless mode (virtual clock, AccessKit tree inspection, PNG rendering) ideal for AI-agent visual verification; pin a specific `dev` git `rev`.
 

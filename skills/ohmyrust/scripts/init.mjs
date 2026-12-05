@@ -7,7 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.resolve(__dirname, "..", "assets");
 
 function parseArgs(argv) {
-  const opts = { cwd: process.cwd(), apply: false, force: false, json: false, linker: null };
+  const opts = { cwd: process.cwd(), apply: false, force: false, json: false, linker: null, ci: null };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--apply") opts.apply = true;
@@ -19,6 +19,9 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg === "--linker" && argv[i + 1]) {
       opts.linker = argv[i + 1];
+      i += 1;
+    } else if (arg === "--ci" && argv[i + 1]) {
+      opts.ci = argv[i + 1];
       i += 1;
     }
   }
@@ -53,9 +56,15 @@ export function planInit(opts) {
   }
 
   const cargoToml = fs.readFileSync(cargoTomlPath, "utf8");
+  const isWorkspace = /\[workspace\]/m.test(cargoToml);
   const hasLints = /\[lints\./m.test(cargoToml) || /\[workspace\.lints/m.test(cargoToml);
   if (!hasLints) {
-    const lintsSnippet = fs.readFileSync(path.join(ASSETS_DIR, "lints.toml"), "utf8");
+    let lintsSnippet = fs.readFileSync(path.join(ASSETS_DIR, "lints.toml"), "utf8");
+    if (isWorkspace) {
+      lintsSnippet = lintsSnippet
+        .replace("[lints.rust]", "[workspace.lints.rust]")
+        .replace("[lints.clippy]", "[workspace.lints.clippy]");
+    }
     actions.push({
       type: "append",
       path: cargoTomlPath,
@@ -63,6 +72,19 @@ export function planInit(opts) {
     });
   } else {
     actions.push({ type: "skip", path: cargoTomlPath, reason: "[lints] already present" });
+  }
+
+  if (opts.ci === "github") {
+    const ciPath = path.join(cwd, ".github", "workflows", "ci.yml");
+    if (fs.existsSync(ciPath) && !opts.force) {
+      actions.push({ type: "skip", path: ciPath, reason: "already exists" });
+    } else {
+      actions.push({
+        type: fs.existsSync(ciPath) ? "overwrite" : "create",
+        path: ciPath,
+        content: fs.readFileSync(path.join(ASSETS_DIR, "ci.yml"), "utf8"),
+      });
+    }
   }
 
   if (opts.linker === "mold" || opts.linker === "lld") {
