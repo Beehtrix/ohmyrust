@@ -17,7 +17,6 @@
     "bin/",
     "docs/",
     "skills/",
-    ".claude-plugin/",
     "README.md",
     "LICENSE"
   ],

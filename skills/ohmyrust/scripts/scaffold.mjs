@@ -15,9 +15,13 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--json") opts.json = true;
     else if (arg === "--dry-run") opts.dryRun = true;
-    else if (arg === "--dir" && argv[i + 1]) {
+    else if ((arg === "--dir" || arg === "--cwd") && argv[i + 1]) {
       opts.dir = path.resolve(argv[i + 1]);
       i += 1;
+    } else if (arg.startsWith("--dir=")) {
+      opts.dir = path.resolve(arg.slice("--dir=".length));
+    } else if (arg.startsWith("--cwd=")) {
+      opts.dir = path.resolve(arg.slice("--cwd=".length));
     } else if (!arg.startsWith("-")) {
       positional.push(arg);
     }
@@ -273,7 +277,8 @@ export function scaffoldProject(opts) {
     };
   }
 
-  const targetDir = path.resolve(opts.dir, opts.name);
+  const baseDir = opts.dir || opts.cwd || process.cwd();
+  const targetDir = path.resolve(baseDir, opts.name);
   if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
     return {
       status: "error",

@@ -6,17 +6,23 @@ import { fileURLToPath } from "node:url";
 import { runAudit } from "./audit.mjs";
 
 function parseArgs(argv) {
-  const opts = { cwd: process.cwd(), json: false, timeoutMs: 120000 };
+  const opts = { cwd: process.cwd(), json: false, strict: false, timeoutMs: 120000 };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--json") opts.json = true;
+    else if (arg === "--strict") opts.strict = true;
     else if (arg === "--cwd" && argv[i + 1]) {
       opts.cwd = path.resolve(argv[i + 1]);
       i += 1;
+    } else if (arg.startsWith("--cwd=")) {
+      opts.cwd = path.resolve(arg.slice("--cwd=".length));
     } else if (arg === "--timeout" && argv[i + 1]) {
       const sec = Number(argv[i + 1]);
       if (Number.isFinite(sec) && sec > 0) opts.timeoutMs = sec * 1000;
       i += 1;
+    } else if (arg.startsWith("--timeout=")) {
+      const sec = Number(arg.slice("--timeout=".length));
+      if (Number.isFinite(sec) && sec > 0) opts.timeoutMs = sec * 1000;
     }
   }
   return opts;
@@ -61,16 +67,18 @@ export function runGate(opts = { cwd: process.cwd(), timeoutMs: 120000 }) {
   }
 
   const gates = [];
-  const auditReport = runAudit({ cwd });
+  const strict = Boolean(opts.strict);
+  const auditReport = runAudit({ cwd, strict });
+  const auditFailed = auditReport.errors > 0 || (strict && auditReport.warnings > 0);
   gates.push({
     name: "static_audit",
-    status: auditReport.errors > 0 ? "fail" : "pass",
+    status: auditFailed ? "fail" : "pass",
     errors: auditReport.errors,
     warnings: auditReport.warnings,
-    ...(auditReport.errors > 0
+    ...(auditFailed
       ? {
           output: auditReport.findings
-            .filter((f) => f.severity === "error")
+            .filter((f) => f.severity === "error" || (strict && f.severity === "warn"))
             .slice(0, 10)
             .map((f) => `${f.file}:${f.line} [${f.rule}] ${f.message}`)
             .join("\n"),
@@ -112,9 +120,12 @@ export function runGate(opts = { cwd: process.cwd(), timeoutMs: 120000 }) {
   }
 
   const failed = gates.some((g) => g.status === "fail");
+  const degraded = gates.some((g) => g.status === "degraded");
+  const status = failed ? "fail" : degraded ? "degraded" : "pass";
+  const exitCode = failed || (Boolean(opts.strict) && degraded) ? 2 : 0;
   return {
-    status: failed ? "fail" : "pass",
-    exit_code: failed ? 2 : 0,
+    status,
+    exit_code: exitCode,
     score: auditReport.score,
     cwd,
     gates,

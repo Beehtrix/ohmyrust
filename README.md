@@ -88,7 +88,7 @@ Every script in `skills/ohmyrust/scripts/` is zero-dependency Node.js, supports 
 ### 1. `new` (`scaffold.mjs`) — Bootstrap a Lint-Clean Rust Project
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs new cli my-app --json
+node skills/ohmyrust/scripts/ohmyrust.mjs new cli my-app --cwd /path/to/parent --json
 ```
 
 Scaffolds `cli`, `lib`, `service`, `workspace`, or `rune-gui` with `Cargo.toml`, `src/`, `clippy.toml`, `deny.toml`, `justfile`, and `.ohmyrust/project.json`.
@@ -113,7 +113,8 @@ Idempotently adds [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.to
 ### 4. `audit` (`audit.mjs`) — Zero-Compile 12-Rule Static Scan
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs audit --cwd /path/to/rust-project --json
+node skills/ohmyrust/scripts/ohmyrust.mjs audit --cwd /path/to/rust-project --exclude generated --json
+node skills/ohmyrust/scripts/ohmyrust.mjs audit --list-rules --json
 ```
 
 Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, `BLOCKING_IN_ASYNC_FILE`, `SILENT_ERROR_DROP`, `CLONE_DENSITY`, `UNPINNED_GIT_DEP`, and `TOKIO_FULL_IN_LIB` (exempting `#[cfg(test)]` and `tests/`, with waiver support in `.ohmyrust/project.json`), returning a `0–100` score.
@@ -121,7 +122,7 @@ Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANI
 ### 5. `clean` (`clean.mjs`) — Measure &amp; Compact `./target`
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs clean --cwd /path/to/rust-project --apply --json
+node skills/ohmyrust/scripts/ohmyrust.mjs clean --cwd /path/to/rust-project --apply --min-mb 500 --json
 ```
 
 Measures `./target` disk size and compacts stale build artifacts via `cargo-gc` or `cargo-steward`.
@@ -129,7 +130,7 @@ Measures `./target` disk size and compacts stale build artifacts via `cargo-gc` 
 ### 6. `gate` (`gate.mjs`) — Run the Verification Gate
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs gate --cwd /path/to/rust-project --json
+node skills/ohmyrust/scripts/ohmyrust.mjs gate --cwd /path/to/rust-project --strict --json
 ```
 
 Runs `audit.mjs`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete` (with `--timeout` protection)—reporting `pass`, `fail`, or `degraded` per gate.
@@ -150,9 +151,8 @@ Runs `audit.mjs`, `cargo fmt --check`, `cargo clippy --all-targets --all-feature
 
 ```text
 ohmyrust/
-├── .claude-plugin/          # Claude Code plugin & marketplace manifests
 ├── bin/install.js           # Cross-agent skill installer
-├── docs/logo.svg            # Project emblem
+├── docs/                    # GitHub Pages site & logo.svg
 ├── skills/ohmyrust/
 │   ├── SKILL.md             # Tier-2 core instructions & decision router
 │   ├── agents/openai.yaml   # Codex compatibility metadata

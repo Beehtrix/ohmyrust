@@ -17,15 +17,28 @@ function parseArgs(argv) {
     else if (arg === "--cwd" && argv[i + 1]) {
       opts.cwd = path.resolve(argv[i + 1]);
       i += 1;
+    } else if (arg.startsWith("--cwd=")) {
+      opts.cwd = path.resolve(arg.slice("--cwd=".length));
     } else if (arg === "--linker" && argv[i + 1]) {
       opts.linker = argv[i + 1];
       i += 1;
+    } else if (arg.startsWith("--linker=")) {
+      opts.linker = arg.slice("--linker=".length);
     } else if (arg === "--ci" && argv[i + 1]) {
       opts.ci = argv[i + 1];
       i += 1;
+    } else if (arg.startsWith("--ci=")) {
+      opts.ci = arg.slice("--ci=".length);
     }
   }
   return opts;
+}
+
+export function defaultTargetTriple(platform = process.platform, arch = process.arch) {
+  const isArm = arch === "arm64";
+  if (platform === "darwin") return isArm ? "aarch64-apple-darwin" : "x86_64-apple-darwin";
+  if (platform === "win32") return isArm ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+  return isArm ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
 }
 
 export function planInit(opts) {
@@ -99,8 +112,7 @@ export function planInit(opts) {
       actions.push({ type: "skip", path: cargoConfigPath, reason: "already exists" });
     } else {
       const ldFlag = opts.linker === "mold" ? "-fuse-ld=mold" : "-fuse-ld=lld";
-      const targetTriple =
-        process.arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
+      const targetTriple = defaultTargetTriple();
       const content = [
         `[target.${targetTriple}]`,
         'linker = "clang"',

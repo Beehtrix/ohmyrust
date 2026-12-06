@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { runDoctor } from "../skills/ohmyrust/scripts/doctor.mjs";
-import { planInit } from "../skills/ohmyrust/scripts/init.mjs";
+import { defaultTargetTriple, planInit } from "../skills/ohmyrust/scripts/init.mjs";
 import { runAudit } from "../skills/ohmyrust/scripts/audit.mjs";
 import { runGate } from "../skills/ohmyrust/scripts/gate.mjs";
 import { scaffoldProject } from "../skills/ohmyrust/scripts/scaffold.mjs";
@@ -375,10 +375,174 @@ test("gate passes end-to-end on a real zero-dep binary Rust crate (no doctest cr
     assert.equal(app.status, "ok");
 
     const report = runGate({ cwd: app.path });
-    assert.equal(report.status, "pass", JSON.stringify(report, null, 2));
+    const hasDegraded = report.gates.some((g) => g.status === "degraded");
+    assert.equal(report.status, hasDegraded ? "degraded" : "pass", JSON.stringify(report, null, 2));
     assert.equal(report.exit_code, 0);
     assert.equal(report.score, 100);
     assert.equal(report.gates.some((g) => g.name === "doctest"), false);
+
+    if (hasDegraded) {
+      const strictReport = runGate({ cwd: app.path, strict: true });
+      assert.equal(strictReport.status, "degraded");
+      assert.equal(strictReport.exit_code, 2);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("scaffold CLI accepts --cwd, and all templates pass rustfmt --check", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-scaffolds-"));
+  try {
+    const out = execFileSync(
+      process.execPath,
+      ["skills/ohmyrust/scripts/scaffold.mjs", "service", "demo-svc", "--cwd", tmpDir, "--json"],
+      { encoding: "utf8" }
+    );
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.status, "ok");
+    assert.equal(parsed.path, path.join(tmpDir, "demo-svc"));
+
+    const ws = scaffoldProject({ kind: "workspace", name: "demo-ws", dir: tmpDir });
+    const gui = scaffoldProject({ kind: "rune-gui", name: "demo-gui", dir: tmpDir });
+    execFileSync("rustfmt", ["--edition", "2024", "--check", path.join(parsed.path, "src", "main.rs")]);
+    execFileSync("rustfmt", ["--edition", "2024", "--check", path.join(ws.path, "crates", "core", "src", "lib.rs")]);
+    execFileSync("rustfmt", ["--edition", "2024", "--check", path.join(gui.path, "src", "main.rs")]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("audit handles block comments, char literals, raw strings, --exclude, and --list-rules", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-audit-adv-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "src"));
+    fs.mkdirSync(path.join(tmpDir, "generated"));
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "lib.rs"),
+      [
+        "/* nested /* block comment with .unwrap() and unsafe { */ still comment */",
+        "pub fn char_and_raw() -> (char, &'static str) {",
+        "    let q = '\"';",
+        '    let raw = r#"fake .unwrap() and panic!("no")"#;',
+        "    (q, raw)",
+        "}",
+      ].join("\n")
+    );
+    fs.writeFileSync(path.join(tmpDir, "generated", "gen.rs"), "pub fn g() { Some(1).unwrap(); }\n");
+
+    const rep = runAudit({ cwd: tmpDir, exclude: ["generated"] });
+    assert.equal(rep.status, "pass", JSON.stringify(rep.findings));
+    assert.equal(rep.errors, 0);
+
+    const rulesOut = execFileSync(
+      process.execPath,
+      ["skills/ohmyrust/scripts/audit.mjs", "--list-rules", "--json"],
+      { encoding: "utf8" }
+    );
+    const rules = JSON.parse(rulesOut);
+    assert.equal(rules.length, 12);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("clean respects --min-mb threshold when --apply is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-clean-min-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "target"));
+    fs.writeFileSync(path.join(tmpDir, "target", "blob.bin"), Buffer.alloc(1024 * 1024));
+    const report = runClean({ cwd: tmpDir, apply: true, minMb: 500 });
+    assert.equal(report.strategy, "skipped");
+    assert.equal(report.threshold_mb, 500);
+    assert.equal(report.exit_code, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assets/ci.yml and justfile guard doctests for binary-only crates", () => {
+  const ci = fs.readFileSync(path.join(SKILL_DIR, "assets", "ci.yml"), "utf8");
+  const jf = fs.readFileSync(path.join(SKILL_DIR, "assets", "justfile"), "utf8");
+  assert.match(ci, /src\/lib\.rs/);
+  assert.match(jf, /src\/lib\.rs/);
+});
+
+test("init defaultTargetTriple handles linux, darwin, and win32 and audit handles br# raw strings", () => {
+  assert.equal(defaultTargetTriple("linux", "x64"), "x86_64-unknown-linux-gnu");
+  assert.equal(defaultTargetTriple("darwin", "arm64"), "aarch64-apple-darwin");
+  assert.equal(defaultTargetTriple("win32", "x64"), "x86_64-pc-windows-msvc");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-rawb-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "src"));
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "lib.rs"),
+      'pub fn bytes() -> &\'static [u8] { br#"fake .unwrap() and panic!("no")"# }\n'
+    );
+    const rep = runAudit({ cwd: tmpDir });
+    assert.equal(rep.status, "pass", JSON.stringify(rep.findings));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("audit closes block comments even when a line inside starts with // and gate --strict fails on audit warnings", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-tur4-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "src"));
+    fs.writeFileSync(path.join(tmpDir, "Cargo.toml"), '[package]\nname = "t4"\nversion = "0.1.0"\nedition = "2024"\n');
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "main.rs"),
+      [
+        "/* start",
+        "// close inside slash-slash line */",
+        "fn main() {",
+        "    let _ = Some(1).unwrap();",
+        "}",
+      ].join("\n")
+    );
+
+    const rep = runAudit({ cwd: tmpDir });
+    assert.equal(rep.errors, 1);
+    assert.equal(rep.findings[0].rule, "PROD_UNWRAP");
+
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "main.rs"),
+      "fn helper(_flag: bool) {}\nfn main() { helper(true); }\n"
+    );
+    const gateStrict = runGate({ cwd: tmpDir, strict: true });
+    assert.equal(gateStrict.exit_code, 2);
+    assert.equal(gateStrict.gates[0].name, "static_audit");
+    assert.equal(gateStrict.gates[0].status, "fail");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("ohmyrust.mjs --version works and audit flags unsafe impl and rename silent drops", () => {
+  const ver = execFileSync(process.execPath, ["skills/ohmyrust/scripts/ohmyrust.mjs", "--version"], {
+    encoding: "utf8",
+  });
+  assert.match(ver, /^ohmyrust v\d+\.\d+\.\d+/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ohmyrust-unsafe-impl-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "src"));
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "lib.rs"),
+      [
+        "pub struct Handle(*mut u8);",
+        "unsafe impl Send for Handle {}",
+        "pub fn mv() {",
+        '    let _ = std::fs::rename("a", "b");',
+        "}",
+      ].join("\n")
+    );
+    const rep = runAudit({ cwd: tmpDir });
+    assert.equal(rep.errors, 2);
+    assert.ok(rep.findings.some((f) => f.rule === "UNDOCUMENTED_UNSAFE" && f.line === 2));
+    assert.ok(rep.findings.some((f) => f.rule === "SILENT_ERROR_DROP" && f.line === 4));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 function parseArgs(argv) {
-  const opts = { cwd: process.cwd(), apply: false, json: false };
+  const opts = { cwd: process.cwd(), apply: false, json: false, minMb: 0 };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--apply") opts.apply = true;
@@ -14,6 +14,15 @@ function parseArgs(argv) {
     else if (arg === "--cwd" && argv[i + 1]) {
       opts.cwd = path.resolve(argv[i + 1]);
       i += 1;
+    } else if (arg.startsWith("--cwd=")) {
+      opts.cwd = path.resolve(arg.slice("--cwd=".length));
+    } else if (arg === "--min-mb" && argv[i + 1]) {
+      const val = Number(argv[i + 1]);
+      if (Number.isFinite(val) && val >= 0) opts.minMb = val;
+      i += 1;
+    } else if (arg.startsWith("--min-mb=")) {
+      const val = Number(arg.slice("--min-mb=".length));
+      if (Number.isFinite(val) && val >= 0) opts.minMb = val;
     }
   }
   return opts;
@@ -51,8 +60,9 @@ function hasTool(cmd, args) {
   return spawnSync(cmd, args, { stdio: "ignore", timeout: 4000 }).status === 0;
 }
 
-export function runClean(opts = { cwd: process.cwd(), apply: false }) {
+export function runClean(opts = { cwd: process.cwd(), apply: false, minMb: 0 }) {
   const cwd = path.resolve(opts.cwd || process.cwd());
+  const minMb = Number.isFinite(opts.minMb) && opts.minMb >= 0 ? opts.minMb : 0;
   const targetDir = path.join(cwd, "target");
   const exists = fs.existsSync(targetDir);
   const sizeBefore = exists ? dirSizeBytes(targetDir) : 0;
@@ -64,7 +74,10 @@ export function runClean(opts = { cwd: process.cwd(), apply: false }) {
   let strategy = "none";
   let actionResult = null;
 
-  if (hasCargoSteward) {
+  if (opts.apply && mbBefore < minMb) {
+    strategy = "skipped";
+    actionResult = { exit_code: 0, output: `skipped: target (${mbBefore} MB) is below --min-mb (${minMb} MB)` };
+  } else if (hasCargoSteward) {
     strategy = "cargo-steward";
     const args = opts.apply ? ["steward", "gc", "--apply"] : ["steward", "gc"];
     const res = spawnSync("cargo", args, { cwd, encoding: "utf8", timeout: 60000 });
@@ -79,13 +92,16 @@ export function runClean(opts = { cwd: process.cwd(), apply: false }) {
   const sizeAfter = opts.apply && exists ? dirSizeBytes(targetDir) : sizeBefore;
   const mbAfter = Number((sizeAfter / (1024 * 1024)).toFixed(2));
 
+  const warnThresholdMb = minMb > 0 ? minMb : 2048;
+
   return {
-    status: strategy === "none" && exists && mbBefore > 2048 ? "degraded" : "ok",
+    status: strategy === "none" && exists && mbBefore > warnThresholdMb ? "degraded" : "ok",
     exit_code: 0,
     cwd,
     target_exists: exists,
     target_mb_before: mbBefore,
     target_mb_after: mbAfter,
+    threshold_mb: minMb,
     strategy,
     applied: Boolean(opts.apply),
     recommendation:

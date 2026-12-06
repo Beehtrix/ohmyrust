@@ -13,12 +13,12 @@ Match the user's intent to a command and run its script before editing Rust code
 
 | Command | Script / Action | When to Use |
 |---|---|---|
-| `new <kind> <name>` | `node scripts/scaffold.mjs <cli\|lib\|service\|workspace\|rune-gui> <name> --json` | Starting a new Rust project or workspace with strict lints, `deny.toml`, `justfile`, and `.ohmyrust/project.json` already wired |
+| `new <kind> <name>` | `node scripts/scaffold.mjs <cli\|lib\|service\|workspace\|rune-gui> <name> [--cwd <dir>] --json` | Starting a new Rust project or workspace with strict lints, `deny.toml`, `justfile`, and `.ohmyrust/project.json` already wired |
 | `doctor` | `node scripts/doctor.mjs --json --cwd <root>` | Entering an existing Rust repo: detects installed tools, `RUSTC_WRAPPER` conflicts, `tokio` full-in-lib bloat, and workspace state |
 | `init` | `node scripts/init.mjs --cwd <root> --apply [--linker mold] [--ci github]` | Retrofitting an existing Rust repo with `BeautifulRust` lints, `clippy.toml`, `deny.toml`, `justfile`, CI, and `.ohmyrust/project.json` |
-| `audit` | `node scripts/audit.mjs --cwd <root> [--strict] --json` | Sub-50ms zero-compile scan for 12 anti-patterns (`PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `SILENT_ERROR_DROP`, `UNPINNED_GIT_DEP`, `CLONE_DENSITY`, etc.) + `0–100` score & waivers |
-| `clean` | `node scripts/clean.mjs --cwd <root> [--apply] --json` | Inspecting `./target` disk usage and compacting stale build artifacts via `cargo-gc` or `cargo-steward` |
-| `gate` | `node scripts/gate.mjs --cwd <root> --json` | Pre-completion gate: runs `audit` -> `fmt` -> `clippy -D warnings` -> `nextest`/`test` -> `doctest` -> `deny` -> `machete` |
+| `audit` | `node scripts/audit.mjs --cwd <root> [--strict] [--exclude d1,d2] [--list-rules] --json` | Sub-50ms zero-compile scan for 12 anti-patterns (`PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `SILENT_ERROR_DROP`, `UNPINNED_GIT_DEP`, `CLONE_DENSITY`, etc.) + `0–100` score & waivers |
+| `clean` | `node scripts/clean.mjs --cwd <root> [--apply] [--min-mb N] --json` | Inspecting `./target` disk usage and compacting stale build artifacts via `cargo-gc` or `cargo-steward` |
+| `gate` | `node scripts/gate.mjs --cwd <root> [--strict] --json` | Pre-completion gate: runs `audit` -> `fmt` -> `clippy -D warnings` -> `nextest`/`test` -> `doctest` -> `deny` -> `machete` (`--strict` fails on `degraded`) |
 | `port` | Read `references/porting-to-rust.md` | Migrating slow 5% hot-paths (`fast-anything`) or full modules (`rust-anything`) with recorded parity verification |
 
 ### Step 1: Pre-Flight & Project Memory
