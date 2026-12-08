@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="docs/logo.png" alt="ohmyrust logo" width="96" height="96">
+  <img src="docs/logo.png" alt="ohmyrust" width="280">
 </p>
-
-<h1 align="center">ohmyrust</h1>
 
 <p align="center">
   <strong>The pure-Rust AI-agent skill &amp; deterministic CLI toolkit for starting, caching, linting, testing, and porting Rust projects.</strong><br>
