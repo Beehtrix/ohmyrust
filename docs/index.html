@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ohmyrust: Rust AI-Agent Reference &amp; CLI Toolkit</title>
   <meta name="description" content="Interactive reference index and deterministic CLI toolkit for AI coding agents working in Rust.">
-  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
@@ -536,7 +536,7 @@
   <header class="topbar">
     <div class="wrap topbar-inner">
       <a class="brand" href="#top">
-        <img src="logo.svg" alt="ohmyrust logo" width="26" height="26">
+        <img src="logo.png" alt="ohmyrust logo" width="28" height="28" style="border-radius: 6px;">
         <span>ohmyrust</span>
       </a>
       <nav class="top-nav" aria-label="Primary">
@@ -575,7 +575,7 @@
 
     <section id="workflow">
       <h2>Deterministic 6-Command CLI Loop</h2>
-      <p class="section-lede">Zero-dependency Node.js scripts (or unified <code>ohmyrust.mjs</code>) returning <code>--json</code> and exit code <code>0</code> (clean) or <code>2</code> (blocking).</p>
+      <p class="section-lede">Zero-dependency pure-Rust <code>ohmyrust</code> binary returning <code>--json</code> and exit code <code>0</code> (clean) or <code>2</code> (blocking).</p>
       <table class="ledger">
         <thead>
           <tr>
@@ -587,32 +587,32 @@
         <tbody>
           <tr>
             <td><strong>1. Bootstrap</strong></td>
-            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs new cli my-app</code></td>
+            <td><code>ohmyrust new cli my-app</code></td>
             <td>Scaffolds <code>cli</code>, <code>lib</code>, <code>service</code>, <code>workspace</code>, or <code>rune-gui</code> with lints and <code>.ohmyrust/project.json</code>.</td>
           </tr>
           <tr>
             <td><strong>2. Audit Env</strong></td>
-            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs doctor --json</code></td>
-            <td>Detects installed tools, <code>RUSTC_WRAPPER</code> conflicts, workspace layout, and <code>tokio</code> feature bloat.</td>
+            <td><code>ohmyrust doctor --json</code></td>
+            <td>Detects installed tools, <code>RUSTC_WRAPPER</code> conflicts, workspace layout, edition, and <code>tokio</code> feature bloat.</td>
           </tr>
           <tr>
             <td><strong>3. Retrofit</strong></td>
-            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs init --apply --linker mold --ci github</code></td>
+            <td><code>ohmyrust init --apply --linker mold --ci github</code></td>
             <td>Idempotently writes <code>clippy.toml</code>, <code>[lints]</code>, <code>deny.toml</code>, <code>justfile</code>, and GitHub Actions CI.</td>
           </tr>
           <tr>
             <td><strong>4. Static Scan</strong></td>
-            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs audit --json</code></td>
-            <td>Sub-50ms 12-rule scan (prod <code>.unwrap()</code>, <code>panic!()</code>, undocumented <code>unsafe</code>, silent drops, unpinned git deps) + 0 to 100 score.</td>
+            <td><code>ohmyrust audit --json</code></td>
+            <td>Sub-50ms 18-rule scan (prod <code>.unwrap()</code>, <code>panic!()</code>, undocumented <code>unsafe</code>, mutex across <code>.await</code>, <code>transmute</code>, hardcoded secrets, silent drops) + 0 to 100 score.</td>
           </tr>
           <tr>
             <td><strong>5. Compact</strong></td>
-            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs clean --apply --json</code></td>
+            <td><code>ohmyrust clean --apply --json</code></td>
             <td>Measures <code>./target</code> size and compacts stale artifacts via <code>cargo-gc</code> or <code>cargo-steward</code>.</td>
           </tr>
           <tr>
             <td><strong>6. Final Gate</strong></td>
-            <td><code>node skills/ohmyrust/scripts/ohmyrust.mjs gate --json</code></td>
+            <td><code>ohmyrust gate --json</code></td>
             <td>Runs <code>audit</code>, <code>fmt</code>, <code>clippy -D warnings</code>, <code>nextest</code>/<code>test</code>, <code>deny</code>, and <code>machete</code>; marks missing tools <code>degraded</code>.</td>
           </tr>
         </tbody>
@@ -623,10 +623,10 @@
       <div class="spread">
         <div>
           <h2>Install Across 6 Agents</h2>
-          <p class="section-lede">Requires Node.js 18+. Automatically installs into Claude Code, Codex, Gemini/Antigravity, Cursor, and OpenCode.</p>
+          <p class="section-lede">Pure Rust, zero runtime dependencies. Installs the embedded skill bundle into Claude Code, Codex, Gemini/Antigravity, Cursor, and OpenCode.</p>
           <div class="code-wrap">
-            <button class="copy-btn" type="button" data-copy="git clone https://github.com/agnogad/ohmyrust.git && node ohmyrust/bin/install.js">Copy</button>
-            <pre>git clone https://github.com/agnogad/ohmyrust.git &amp;&amp; node ohmyrust/bin/install.js</pre>
+            <button class="copy-btn" type="button" data-copy="cargo install --git https://github.com/agnogad/ohmyrust && ohmyrust install">Copy</button>
+            <pre>cargo install --git https://github.com/agnogad/ohmyrust &amp;&amp; ohmyrust install</pre>
           </div>
         </div>
         <div>
@@ -736,8 +736,8 @@
         layer: "lint",
         tag: "Layer 3: Idiomatic Lints",
         desc: "Agent skills and Clippy rules banning boolean parameters (max-fn-params-bools = 0), prod .unwrap(), and undocumented unsafe.",
-        rule: "Scaffolded automatically via ohmyrust init.mjs into clippy.toml and Cargo.toml [lints].",
-        cmd: "node skills/ohmyrust/scripts/init.mjs --cwd . --apply",
+        rule: "Scaffolded automatically via ohmyrust init into clippy.toml and Cargo.toml [lints].",
+        cmd: "ohmyrust init --cwd . --apply",
         url: "https://github.com/morganlinton/BeautifulRust"
       },
       {

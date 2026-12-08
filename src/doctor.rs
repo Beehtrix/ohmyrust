@@ -1,0 +1,676 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::cli::OutputMode;
+use crate::fs_util::{home_dir, probe_command, resolve_cwd};
+use crate::json::{JsonValue, parse_json};
+
+#[derive(Debug, Clone)]
+pub struct ToolStatus {
+    pub installed: bool,
+    pub version: Option<String>,
+}
+
+impl ToolStatus {
+    fn from_probe(res: Option<String>) -> Self {
+        match res {
+            Some(v) => Self {
+                installed: true,
+                version: Some(v),
+            },
+            None => Self {
+                installed: false,
+                version: None,
+            },
+        }
+    }
+
+    fn to_json(&self) -> JsonValue {
+        JsonValue::from_pairs(vec![
+            ("installed", JsonValue::Bool(self.installed)),
+            (
+                "version",
+                match &self.version {
+                    Some(v) => JsonValue::String(v.clone()),
+                    None => JsonValue::Null,
+                },
+            ),
+        ])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct WrapperSource {
+    pub source: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectInspection {
+    pub cwd: PathBuf,
+    pub is_rust_project: bool,
+    pub is_workspace: bool,
+    pub tokio_full_in_lib: bool,
+    pub has_cargo_lock: bool,
+    pub has_rust_toolchain: bool,
+    pub has_clippy_toml: bool,
+    pub has_lints_section: bool,
+    pub has_deny_toml: bool,
+    pub has_justfile: bool,
+    pub edition: Option<String>,
+    pub ci_cache: Option<String>,
+    pub project_memory: Option<JsonValue>,
+    pub rustc_wrappers: Vec<WrapperSource>,
+    pub rustc_wrapper_conflict: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DoctorReport {
+    pub status: String,
+    pub exit_code: i32,
+    pub core: Vec<(&'static str, ToolStatus)>,
+    pub tooling: Vec<(&'static str, Vec<(&'static str, ToolStatus)>)>,
+    pub project: ProjectInspection,
+    pub blocking: Vec<String>,
+    pub degraded: Vec<String>,
+    pub recommendations: Vec<String>,
+}
+
+fn read_text_safe(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+fn extract_rustc_wrappers(toml_text: Option<&str>) -> Vec<String> {
+    let Some(text) = toml_text else {
+        return Vec::new();
+    };
+    let mut wrappers = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("rustc-wrapper") {
+            let rest = rest.trim_start();
+            if let Some(after_eq) = rest.strip_prefix('=') {
+                let val = after_eq.trim();
+                if let Some(quoted) = strip_quotes(val)
+                    && !quoted.is_empty()
+                {
+                    wrappers.push(quoted.to_owned());
+                }
+            }
+        }
+    }
+    wrappers
+}
+
+fn strip_quotes(s: &str) -> Option<&str> {
+    if let Some(rest) = s.strip_prefix('"') {
+        rest.split('"').next()
+    } else if let Some(rest) = s.strip_prefix('\'') {
+        rest.split('\'').next()
+    } else {
+        None
+    }
+}
+
+fn extract_edition(cargo_toml: &str) -> Option<String> {
+    for line in cargo_toml.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("edition") {
+            let rest = rest.trim_start();
+            if let Some(after_eq) = rest.strip_prefix('=')
+                && let Some(val) = strip_quotes(after_eq.trim())
+            {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn has_tokio_full(cargo_toml: &str) -> bool {
+    for line in cargo_toml.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.contains("tokio")
+            && trimmed.contains("features")
+            && (trimmed.contains("\"full\"") || trimmed.contains("'full'"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_section_prefix(toml: &str, prefix: &str) -> bool {
+    toml.lines()
+        .any(|line| line.trim_start().starts_with(prefix))
+}
+
+pub fn inspect_project(cwd: &Path) -> ProjectInspection {
+    let cargo_toml_path = cwd.join("Cargo.toml");
+    let cargo_toml = read_text_safe(&cargo_toml_path);
+    let has_cargo_toml = cargo_toml.is_some();
+
+    let has_clippy_toml = cwd.join("clippy.toml").exists() || cwd.join(".clippy.toml").exists();
+    let has_deny_toml = cwd.join("deny.toml").exists();
+    let has_justfile = cwd.join("justfile").exists() || cwd.join("Justfile").exists();
+    let has_rust_toolchain =
+        cwd.join("rust-toolchain.toml").exists() || cwd.join("rust-toolchain").exists();
+    let has_cargo_lock = cwd.join("Cargo.lock").exists();
+
+    let (has_lints_section, is_workspace, has_lib_target, tokio_full_in_lib, edition) =
+        match cargo_toml.as_deref() {
+            Some(toml) => {
+                let lints = has_section_prefix(toml, "[lints.")
+                    || has_section_prefix(toml, "[workspace.lints");
+                let workspace = has_section_prefix(toml, "[workspace]");
+                let lib_target =
+                    has_section_prefix(toml, "[lib]") || cwd.join("src").join("lib.rs").exists();
+                let tokio_full = lib_target && has_tokio_full(toml);
+                let edition = extract_edition(toml);
+                (lints, workspace, lib_target, tokio_full, edition)
+            }
+            None => (false, false, false, false, None),
+        };
+    let _ = has_lib_target;
+
+    let project_cargo_config = read_text_safe(&cwd.join(".cargo").join("config.toml"));
+    let home_cargo_config =
+        home_dir().and_then(|h| read_text_safe(&h.join(".cargo").join("config.toml")));
+
+    let mut wrapper_sources = Vec::new();
+    if let Ok(env_wrapper) = std::env::var("RUSTC_WRAPPER")
+        && !env_wrapper.trim().is_empty()
+    {
+        wrapper_sources.push(WrapperSource {
+            source: "env:RUSTC_WRAPPER".to_owned(),
+            value: env_wrapper,
+        });
+    }
+    for w in extract_rustc_wrappers(project_cargo_config.as_deref()) {
+        wrapper_sources.push(WrapperSource {
+            source: "project:.cargo/config.toml".to_owned(),
+            value: w,
+        });
+    }
+    for w in extract_rustc_wrappers(home_cargo_config.as_deref()) {
+        wrapper_sources.push(WrapperSource {
+            source: "home:~/.cargo/config.toml".to_owned(),
+            value: w,
+        });
+    }
+
+    let unique_wrappers: BTreeSet<String> = wrapper_sources
+        .iter()
+        .map(|w| {
+            Path::new(&w.value)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(w.value.as_str())
+                .to_owned()
+        })
+        .collect();
+    let wrapper_conflict = unique_wrappers.len() > 1;
+
+    let workflows_dir = cwd.join(".github").join("workflows");
+    let mut ci_cache = None;
+    if let Ok(entries) = fs::read_dir(&workflows_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if !name_str.ends_with(".yml") && !name_str.ends_with(".yaml") {
+                continue;
+            }
+            if let Some(content) = read_text_safe(&entry.path()) {
+                if content.contains("Swatinem/rust-cache") {
+                    ci_cache = Some("Swatinem/rust-cache".to_owned());
+                }
+                if content.contains("kunobi-ninja/kache-action") {
+                    ci_cache = Some("kunobi-ninja/kache-action".to_owned());
+                }
+            }
+        }
+    }
+
+    let project_memory = read_text_safe(&cwd.join(".ohmyrust").join("project.json")).map(|raw| {
+        parse_json(&raw)
+            .unwrap_or_else(|_| JsonValue::from_pairs(vec![("parse_error", JsonValue::Bool(true))]))
+    });
+
+    ProjectInspection {
+        cwd: cwd.to_path_buf(),
+        is_rust_project: has_cargo_toml,
+        is_workspace,
+        tokio_full_in_lib,
+        has_cargo_lock,
+        has_rust_toolchain,
+        has_clippy_toml,
+        has_lints_section,
+        has_deny_toml,
+        has_justfile,
+        edition,
+        ci_cache,
+        project_memory,
+        rustc_wrappers: wrapper_sources,
+        rustc_wrapper_conflict: wrapper_conflict,
+    }
+}
+
+pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
+    let cwd = resolve_cwd(cwd_opt);
+
+    let core = vec![
+        (
+            "rustc",
+            ToolStatus::from_probe(probe_command("rustc", &["--version"])),
+        ),
+        (
+            "cargo",
+            ToolStatus::from_probe(probe_command("cargo", &["--version"])),
+        ),
+        (
+            "rustfmt",
+            ToolStatus::from_probe(probe_command("rustfmt", &["--version"])),
+        ),
+        (
+            "clippy",
+            ToolStatus::from_probe(probe_command("cargo", &["clippy", "--version"])),
+        ),
+    ];
+
+    let tooling = vec![
+        (
+            "build_and_cache",
+            vec![
+                (
+                    "kache",
+                    ToolStatus::from_probe(probe_command("kache", &["--version"])),
+                ),
+                (
+                    "cargo_gc",
+                    ToolStatus::from_probe(probe_command("cargo", &["gc", "--version"])),
+                ),
+                (
+                    "cargo_steward",
+                    ToolStatus::from_probe(probe_command("cargo", &["steward", "--version"])),
+                ),
+                (
+                    "cargo_hakari",
+                    ToolStatus::from_probe(probe_command("cargo", &["hakari", "--version"])),
+                ),
+                (
+                    "sccache",
+                    ToolStatus::from_probe(probe_command("sccache", &["--version"])),
+                ),
+                (
+                    "mold",
+                    ToolStatus::from_probe(probe_command("mold", &["--version"])),
+                ),
+                (
+                    "lld",
+                    ToolStatus::from_probe(probe_command("ld.lld", &["--version"])),
+                ),
+            ],
+        ),
+        (
+            "fast_iteration",
+            vec![
+                (
+                    "blaze",
+                    ToolStatus::from_probe(probe_command("blaze", &["--version"])),
+                ),
+                (
+                    "relax",
+                    ToolStatus::from_probe(probe_command("relax", &["--help"])),
+                ),
+                (
+                    "bacon",
+                    ToolStatus::from_probe(probe_command("bacon", &["--version"])),
+                ),
+                (
+                    "cargo_nextest",
+                    ToolStatus::from_probe(probe_command("cargo", &["nextest", "--version"])),
+                ),
+                (
+                    "just",
+                    ToolStatus::from_probe(probe_command("just", &["--version"])),
+                ),
+                (
+                    "rust_analyzer",
+                    ToolStatus::from_probe(probe_command("rust-analyzer", &["--version"])),
+                ),
+            ],
+        ),
+        (
+            "quality_and_security",
+            vec![
+                (
+                    "cargo_deny",
+                    ToolStatus::from_probe(probe_command("cargo", &["deny", "--version"])),
+                ),
+                (
+                    "cargo_audit",
+                    ToolStatus::from_probe(probe_command("cargo", &["audit", "--version"])),
+                ),
+                (
+                    "cargo_machete",
+                    ToolStatus::from_probe(probe_command("cargo", &["machete", "--version"])),
+                ),
+                (
+                    "cargo_llvm_cov",
+                    ToolStatus::from_probe(probe_command("cargo", &["llvm-cov", "--version"])),
+                ),
+                (
+                    "cargo_mutants",
+                    ToolStatus::from_probe(probe_command("cargo", &["mutants", "--version"])),
+                ),
+                (
+                    "cargo_semver_checks",
+                    ToolStatus::from_probe(probe_command("cargo", &["semver-checks", "--version"])),
+                ),
+            ],
+        ),
+        (
+            "porting",
+            vec![
+                (
+                    "rust_anything",
+                    ToolStatus::from_probe(probe_command("rust-anything", &["--version"])),
+                ),
+                (
+                    "fast_anything",
+                    ToolStatus::from_probe(probe_command("fast-anything", &["--version"])),
+                ),
+            ],
+        ),
+    ];
+
+    let project = inspect_project(&cwd);
+    let mut blocking = Vec::new();
+    let mut degraded = Vec::new();
+
+    let rustc_ok = core
+        .iter()
+        .find(|(k, _)| *k == "rustc")
+        .is_some_and(|(_, v)| v.installed);
+    let cargo_ok = core
+        .iter()
+        .find(|(k, _)| *k == "cargo")
+        .is_some_and(|(_, v)| v.installed);
+    if !rustc_ok || !cargo_ok {
+        blocking.push("Missing core Rust toolchain (rustc/cargo). Install via rustup.".to_owned());
+    }
+    if project.rustc_wrapper_conflict {
+        let joined: Vec<String> = project
+            .rustc_wrappers
+            .iter()
+            .map(|w| format!("{}={}", w.source, w.value))
+            .collect();
+        blocking.push(format!(
+            "Multiple RUSTC_WRAPPER tools configured ({}). Keep only one.",
+            joined.join(", ")
+        ));
+    }
+
+    for (group, tools) in &tooling {
+        for (name, info) in tools {
+            if !info.installed {
+                degraded.push(format!("{group}.{name}"));
+            }
+        }
+    }
+
+    let mut recommendations = Vec::new();
+    if project.is_rust_project {
+        if !project.has_clippy_toml {
+            recommendations
+                .push("Add clippy.toml (ohmyrust init) for BeautifulRust rules.".to_owned());
+        }
+        if !project.has_lints_section {
+            recommendations.push("Add [lints] section (ohmyrust init) to Cargo.toml.".to_owned());
+        }
+        if !project.has_deny_toml {
+            recommendations
+                .push("Consider deny.toml + cargo-deny for supply-chain checks.".to_owned());
+        }
+        if project.tokio_full_in_lib {
+            recommendations.push(
+                "Library crate uses tokio features=[\"full\"]; trim to only required features."
+                    .to_owned(),
+            );
+        }
+        if let Some(ed) = &project.edition
+            && ed != "2024"
+        {
+            recommendations.push(format!(
+                "Cargo.toml uses edition = \"{ed}\"; consider upgrading to edition = \"2024\"."
+            ));
+        }
+        let hakari_installed = tooling
+            .iter()
+            .find(|(g, _)| *g == "build_and_cache")
+            .and_then(|(_, list)| list.iter().find(|(n, _)| *n == "cargo_hakari"))
+            .is_some_and(|(_, s)| s.installed);
+        if project.is_workspace && !hakari_installed {
+            recommendations.push(
+                "Workspace detected; consider cargo-hakari if feature unification slows builds."
+                    .to_owned(),
+            );
+        }
+    }
+
+    let has_blocking = !blocking.is_empty();
+    DoctorReport {
+        status: if has_blocking { "issues" } else { "ok" }.to_owned(),
+        exit_code: if has_blocking { 2 } else { 0 },
+        core,
+        tooling,
+        project,
+        blocking,
+        degraded,
+        recommendations,
+    }
+}
+
+impl DoctorReport {
+    pub fn to_json(&self) -> JsonValue {
+        let core_pairs: Vec<(&str, JsonValue)> =
+            self.core.iter().map(|(k, v)| (*k, v.to_json())).collect();
+        let tooling_pairs: Vec<(&str, JsonValue)> = self
+            .tooling
+            .iter()
+            .map(|(group, tools)| {
+                let inner: Vec<(&str, JsonValue)> =
+                    tools.iter().map(|(k, v)| (*k, v.to_json())).collect();
+                (*group, JsonValue::from_pairs(inner))
+            })
+            .collect();
+
+        let wrappers_json: Vec<JsonValue> = self
+            .project
+            .rustc_wrappers
+            .iter()
+            .map(|w| {
+                JsonValue::from_pairs(vec![
+                    ("source", JsonValue::String(w.source.clone())),
+                    ("value", JsonValue::String(w.value.clone())),
+                ])
+            })
+            .collect();
+
+        let project_json = JsonValue::from_pairs(vec![
+            (
+                "cwd",
+                JsonValue::String(self.project.cwd.to_string_lossy().into_owned()),
+            ),
+            (
+                "is_rust_project",
+                JsonValue::Bool(self.project.is_rust_project),
+            ),
+            ("is_workspace", JsonValue::Bool(self.project.is_workspace)),
+            (
+                "tokio_full_in_lib",
+                JsonValue::Bool(self.project.tokio_full_in_lib),
+            ),
+            (
+                "has_cargo_lock",
+                JsonValue::Bool(self.project.has_cargo_lock),
+            ),
+            (
+                "has_rust_toolchain",
+                JsonValue::Bool(self.project.has_rust_toolchain),
+            ),
+            (
+                "has_clippy_toml",
+                JsonValue::Bool(self.project.has_clippy_toml),
+            ),
+            (
+                "has_lints_section",
+                JsonValue::Bool(self.project.has_lints_section),
+            ),
+            ("has_deny_toml", JsonValue::Bool(self.project.has_deny_toml)),
+            ("has_justfile", JsonValue::Bool(self.project.has_justfile)),
+            (
+                "edition",
+                match &self.project.edition {
+                    Some(ed) => JsonValue::String(ed.clone()),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "ci_cache",
+                match &self.project.ci_cache {
+                    Some(c) => JsonValue::String(c.clone()),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "project_memory",
+                self.project
+                    .project_memory
+                    .clone()
+                    .unwrap_or(JsonValue::Null),
+            ),
+            ("rustc_wrappers", JsonValue::Array(wrappers_json)),
+            (
+                "rustc_wrapper_conflict",
+                JsonValue::Bool(self.project.rustc_wrapper_conflict),
+            ),
+        ]);
+
+        JsonValue::from_pairs(vec![
+            ("status", JsonValue::String(self.status.clone())),
+            ("exit_code", JsonValue::Integer(i64::from(self.exit_code))),
+            ("core", JsonValue::from_pairs(core_pairs)),
+            ("tooling", JsonValue::from_pairs(tooling_pairs)),
+            ("project", project_json),
+            (
+                "blocking",
+                JsonValue::Array(
+                    self.blocking
+                        .iter()
+                        .cloned()
+                        .map(JsonValue::String)
+                        .collect(),
+                ),
+            ),
+            (
+                "degraded",
+                JsonValue::Array(
+                    self.degraded
+                        .iter()
+                        .cloned()
+                        .map(JsonValue::String)
+                        .collect(),
+                ),
+            ),
+            (
+                "recommendations",
+                JsonValue::Array(
+                    self.recommendations
+                        .iter()
+                        .cloned()
+                        .map(JsonValue::String)
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+
+    pub fn format_human(&self) -> String {
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "ohmyrust doctor — status: {}",
+            self.status.to_uppercase()
+        ));
+        lines.push(format!(
+            "cwd: {} (rust project: {})",
+            self.project.cwd.display(),
+            self.project.is_rust_project
+        ));
+        lines.push(String::new());
+        lines.push("Core toolchain:".to_owned());
+        for (name, info) in &self.core {
+            let label = info.version.as_deref().unwrap_or("MISSING");
+            lines.push(format!("  - {name}: {label}"));
+        }
+        lines.push(String::new());
+        lines.push("Optional tooling:".to_owned());
+        for (group, tools) in &self.tooling {
+            let summary: Vec<String> = tools
+                .iter()
+                .map(|(k, v)| format!("{k}={}", if v.installed { "yes" } else { "no" }))
+                .collect();
+            lines.push(format!("  - {group}: {}", summary.join(", ")));
+        }
+        if !self.blocking.is_empty() {
+            lines.push(String::new());
+            lines.push("BLOCKING:".to_owned());
+            for b in &self.blocking {
+                lines.push(format!("  ! {b}"));
+            }
+        }
+        if !self.recommendations.is_empty() {
+            lines.push(String::new());
+            lines.push("Recommendations:".to_owned());
+            for r in &self.recommendations {
+                lines.push(format!("  * {r}"));
+            }
+        }
+        lines.join("\n")
+    }
+}
+
+pub fn run_cli(args: &[String]) -> i32 {
+    let mut cwd_arg: Option<PathBuf> = None;
+    let mut mode = OutputMode::Human;
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        if arg == "--json" {
+            mode = OutputMode::Json;
+        } else if arg == "--cwd" && idx + 1 < args.len() {
+            cwd_arg = Some(PathBuf::from(&args[idx + 1]));
+            idx += 1;
+        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+            cwd_arg = Some(PathBuf::from(val));
+        }
+        idx += 1;
+    }
+
+    let report = run_doctor(cwd_arg.as_deref());
+    match mode {
+        OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),
+        OutputMode::Human => println!("{}", report.format_human()),
+    }
+    report.exit_code
+}

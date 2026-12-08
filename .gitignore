@@ -1,4 +1,4 @@
-node_modules/
 target/
+.ohmyrust/cache/
 .DS_Store
 *.log

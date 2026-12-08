@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="ohmyrust logo" width="72" height="72">
+  <img src="docs/logo.png" alt="ohmyrust logo" width="96" height="96">
 </p>
 
 <h1 align="center">ohmyrust</h1>
 
 <p align="center">
-  <strong>The Rust AI-agent skill &amp; deterministic CLI toolkit for starting, caching, linting, testing, and porting Rust projects.</strong><br>
+  <strong>The pure-Rust AI-agent skill &amp; deterministic CLI toolkit for starting, caching, linting, testing, and porting Rust projects.</strong><br>
   Stop coding agents from stacking conflicting wrappers, bloating <code>./target</code>, cloning around the borrow checker, or shipping <code>.unwrap()</code> in production.<br>
   <a href="https://agnogad.github.io/ohmyrust/"><strong>Live Docs →</strong></a> ·
   <a href="#install"><strong>Install</strong></a> ·
@@ -17,8 +17,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="Zero dependencies">
-  <img src="https://img.shields.io/badge/layers-5-d9532f" alt="5 tooling layers">
-  <img src="https://img.shields.io/badge/cli%20tools-7-161614" alt="7 CLI scripts">
+  <img src="https://img.shields.io/badge/pure-Rust-d9532f" alt="Pure Rust">
+  <img src="https://img.shields.io/badge/audit%20rules-18-161614" alt="18 audit rules">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 reference guides">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6 coding agents">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MIT license"></a>
@@ -28,14 +28,14 @@
 
 ## Why `ohmyrust`?
 
-AI coding agents can write Rust that compiles—yet still burn context and disk on slow rebuilds, conflicting `RUSTC_WRAPPER` configs, `tokio` executor stalls, and brittle `.unwrap()` panics. `ohmyrust` gives agents a deterministic **audit → scaffold → build → gate** loop:
+AI coding agents can write Rust that compiles—yet still burn context and disk on slow rebuilds, conflicting `RUSTC_WRAPPER` configs, `tokio` executor stalls, and brittle `.unwrap()` panics. `ohmyrust` gives agents a deterministic **audit → scaffold → build → gate** loop in a single zero-dependency Rust binary:
 
 | Failure Mode (Without `ohmyrust`) | Guardrail (With `ohmyrust`) |
 |---|---|
-| Stacking `kache`, `sccache`, and `cargo-steward` as `RUSTC_WRAPPER` | `doctor.mjs` detects wrapper conflicts upfront and exits `2` |
+| Stacking `kache`, `sccache`, and `cargo-steward` as `RUSTC_WRAPPER` | `ohmyrust doctor` detects wrapper conflicts upfront and exits `2` |
 | `./target` swells to tens of GB across autonomous agent commits | Enforces `cargo-gc` (single worktree) or `cargo-steward` (multi-worktree) |
-| `.unwrap()`, `bool` flags, silent `as` casts, `std::sync::Mutex` across `.await` | `init.mjs` scaffolds `BeautifulRust`-grade `clippy.toml` + `[lints]` + `deny.toml` |
-| Agent claims "tests pass" while skipping `fmt`, `clippy`, or missing tools | `gate.mjs` runs all gates and explicitly marks missing tools as `degraded` |
+| `.unwrap()`, `bool` flags, silent `as` casts, `std::sync::Mutex` across `.await` | `ohmyrust init` scaffolds `BeautifulRust`-grade `clippy.toml` + `[lints]` + `deny.toml` |
+| Agent claims "tests pass" while skipping `fmt`, `clippy`, or missing tools | `ohmyrust gate` runs all gates and explicitly marks missing tools as `degraded` |
 | Blindly rewriting a whole app in Rust or guessing GUI/async crates | Routes to `fast-anything` / `rust-anything`, `crate-stack.md`, and `anomalyco/rune` |
 
 ---
@@ -56,13 +56,21 @@ AI coding agents can write Rust that compiles—yet still burn context and disk 
 
 ## Install
 
-Requires Node.js 18+. Zero runtime dependencies.
+Pure Rust (`edition = "2024"`). Zero external crate dependencies.
 
 ```bash
-node bin/install.js
+cargo install --path .
+ohmyrust install
 ```
 
-The installer detects installed coding agents on your machine and copies `skills/ohmyrust/` into each one:
+Or install directly from GitHub:
+
+```bash
+cargo install --git https://github.com/agnogad/ohmyrust
+ohmyrust install
+```
+
+The installer embeds the full `skills/ohmyrust/` bundle inside the binary, detects installed coding agents on your machine, and writes the skill into each one:
 
 | Agent | Global Install Path |
 |---|---|
@@ -74,66 +82,79 @@ The installer detects installed coding agents on your machine and copies `skills
 | **Shared `.agents`** | `~/.agents/skills/ohmyrust` |
 
 ```bash
-node bin/install.js --target claude      # install for a specific agent
-node bin/install.js --project /path/repo # install into <repo>/.agents/skills/ohmyrust
-node bin/install.js --all                # install to all agent directories
+ohmyrust install --target claude       # install for a specific agent
+ohmyrust install --project /path/repo  # install into <repo>/.agents/skills/ohmyrust
+ohmyrust install --all                 # install to all agent directories
 ```
 
 ---
 
 ## Standalone CLI Tools (Zero AI Required)
 
-Every script in `skills/ohmyrust/scripts/` is zero-dependency Node.js, supports `--json`, and returns exit `0` (clean) or `2` (blocking issue / failure). You can invoke any command directly or via the unified dispatcher `node skills/ohmyrust/scripts/ohmyrust.mjs <cmd>`.
+Every subcommand in `ohmyrust` supports `--json` and returns exit `0` (clean) or `2` (blocking issue / failure).
 
-### 1. `new` (`scaffold.mjs`) — Bootstrap a Lint-Clean Rust Project
+### 1. `new` — Bootstrap a Lint-Clean Rust Project
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs new cli my-app --cwd /path/to/parent --json
+ohmyrust new cli my-app --cwd /path/to/parent --json
 ```
 
 Scaffolds `cli`, `lib`, `service`, `workspace`, or `rune-gui` with `Cargo.toml`, `src/`, `clippy.toml`, `deny.toml`, `justfile`, and `.ohmyrust/project.json`.
 
-### 2. `doctor` (`doctor.mjs`) — Audit Toolchain &amp; Conflicts
+### 2. `doctor` — Audit Toolchain &amp; Conflicts
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs doctor --json --cwd /path/to/rust-project
+ohmyrust doctor --json --cwd /path/to/rust-project
 ```
 
-Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`), `RUSTC_WRAPPER` conflicts, and project config files.
+Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `rust-analyzer`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`), `RUSTC_WRAPPER` conflicts, edition, and project config files.
 
-### 3. `init` (`init.mjs`) — Scaffold Lints, `deny.toml`, `justfile`, CI &amp; Linker
+### 3. `init` — Scaffold Lints, `deny.toml`, `justfile`, CI &amp; Linker
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs init --cwd /path/to/rust-project --dry-run
-node skills/ohmyrust/scripts/ohmyrust.mjs init --cwd /path/to/rust-project --apply --linker mold --ci github
+ohmyrust init --cwd /path/to/rust-project --dry-run
+ohmyrust init --cwd /path/to/rust-project --apply --linker mold --ci github
 ```
 
 Idempotently adds [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.toml`](skills/ohmyrust/assets/deny.toml), [`justfile`](skills/ohmyrust/assets/justfile), `[lints]` / `[workspace.lints]` ([`lints.toml`](skills/ohmyrust/assets/lints.toml)) into `Cargo.toml`, optional `.github/workflows/ci.yml` ([`ci.yml`](skills/ohmyrust/assets/ci.yml)), optional `.cargo/config.toml` (`mold` or `lld`), and `.ohmyrust/project.json`.
 
-### 4. `audit` (`audit.mjs`) — Zero-Compile 12-Rule Static Scan
+### 4. `audit`, `waive` &amp; `fix` — Zero-Compile 18-Rule Static Scan &amp; Auto-Fix
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs audit --cwd /path/to/rust-project --exclude generated --json
-node skills/ohmyrust/scripts/ohmyrust.mjs audit --list-rules --json
+ohmyrust audit --cwd /path/to/rust-project --exclude generated --json
+ohmyrust audit --format github --min-score 80
+ohmyrust audit --rule PROD_UNWRAP,MUTEX_ACROSS_AWAIT --strict
+ohmyrust audit --list-rules --json
+ohmyrust waive PRINTLN_IN_LIB --reason "CLI-facing library helper" --file src/lib.rs
+ohmyrust fix --cwd /path/to/rust-project --apply
 ```
 
-Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, `BLOCKING_IN_ASYNC_FILE`, `SILENT_ERROR_DROP`, `CLONE_DENSITY`, `UNPINNED_GIT_DEP`, and `TOKIO_FULL_IN_LIB` (exempting `#[cfg(test)]` and `tests/`, with waiver support in `.ohmyrust/project.json`), returning a `0–100` score.
+Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, `BLOCKING_IN_ASYNC_FILE`, `SILENT_ERROR_DROP`, `CLONE_DENSITY`, `UNPINNED_GIT_DEP`, `TOKIO_FULL_IN_LIB`, `MUTEX_ACROSS_AWAIT`, `WILDCARD_DEP_VERSION`, `PRINTLN_IN_LIB`, `LARGE_FILE_LOC`, `TRANSMUTE_USAGE`, and `HARDCODED_SECRET` (exempting `#[cfg(test)]` and `tests/`, with waiver support in `.ohmyrust/project.json`), returning a `0–100` score.
 
-### 5. `clean` (`clean.mjs`) — Measure &amp; Compact `./target`
+### 5. `port` — Analyze Non-Rust Repos for Migration
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs clean --cwd /path/to/rust-project --apply --min-mb 500 --json
+ohmyrust port --cwd /path/to/repo --json
+```
+
+Counts files and lines by language, detects FFI/WASM bridges (`pyo3`, `maturin`, `napi`, `wasm-bindgen`, `cxx`), and recommends `fast-anything` vs `rust-anything`.
+
+### 5. `clean` — Measure &amp; Compact `./target`
+
+```bash
+ohmyrust clean --cwd /path/to/rust-project --apply --min-mb 500 --json
 ```
 
 Measures `./target` disk size and compacts stale build artifacts via `cargo-gc` or `cargo-steward`.
 
-### 6. `gate` (`gate.mjs`) — Run the Verification Gate
+### 6. `gate` — Run the Verification Gate
 
 ```bash
-node skills/ohmyrust/scripts/ohmyrust.mjs gate --cwd /path/to/rust-project --strict --json
+ohmyrust gate --cwd /path/to/rust-project --strict --json
+ohmyrust gate --skip deny,machete
 ```
 
-Runs `audit.mjs`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete` (with `--timeout` protection)—reporting `pass`, `fail`, or `degraded` per gate.
+Runs `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete` (with `--timeout` protection)—reporting `pass`, `fail`, or `degraded` per gate.
 
 ---
 
@@ -151,19 +172,22 @@ Runs `audit.mjs`, `cargo fmt --check`, `cargo clippy --all-targets --all-feature
 
 ```text
 ohmyrust/
-├── bin/install.js           # Cross-agent skill installer
-├── docs/                    # GitHub Pages site & logo.svg
-├── skills/ohmyrust/
-│   ├── SKILL.md             # Tier-2 core instructions & decision router
-│   ├── agents/openai.yaml   # Codex compatibility metadata
-│   ├── assets/              # clippy.toml, lints.toml, deny.toml, justfile, ci.yml
-│   ├── references/          # Tier-3 deep guides (7 files)
-│   └── scripts/             # ohmyrust.mjs, scaffold.mjs, doctor.mjs, init.mjs, audit.mjs, clean.mjs, gate.mjs
-└── test/doctor.test.mjs     # Node test suite
+├── Cargo.toml               # Zero-dependency Rust crate with BeautifulRust lints
+├── clippy.toml              # max-fn-params-bools = 0, test exemptions
+├── deny.toml                # Supply-chain & license policy
+├── justfile                 # Canonical task runner
+├── src/                     # Pure-Rust CLI & library modules
+├── tests/integration.rs     # Rust integration test suite
+├── docs/                    # GitHub Pages site & logo.png
+└── skills/ohmyrust/
+    ├── SKILL.md             # Tier-2 core instructions & decision router
+    ├── agents/openai.yaml   # Codex compatibility metadata
+    ├── assets/              # clippy.toml, lints.toml, deny.toml, justfile, ci.yml
+    └── references/          # Tier-3 deep guides (7 files)
 ```
 
 ## Tests
 
 ```bash
-npm test
+cargo test
 ```

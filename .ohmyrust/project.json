@@ -1,0 +1,6 @@
+{
+  "kind": "cli",
+  "name": "ohmyrust",
+  "lints": "beautiful-rust",
+  "waivers": []
+}

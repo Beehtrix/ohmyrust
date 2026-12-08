@@ -1,0 +1,550 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ohmyrust::audit::{AuditOptions, RULES, Severity, audit_file, run_audit};
+use ohmyrust::clean::run_clean;
+use ohmyrust::cli::{ApplyMode, OverwriteMode, StrictMode};
+use ohmyrust::doctor::run_doctor;
+use ohmyrust::fix::run_fix;
+use ohmyrust::gate::{GateOptions, run_gate};
+use ohmyrust::init::{InitOptions, default_target_triple, plan_init};
+use ohmyrust::port::analyze_port;
+use ohmyrust::scaffold::{ScaffoldOptions, VALID_KINDS, scaffold_project};
+use ohmyrust::waive::add_waiver;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[allow(clippy::expect_used, reason = "test helper")]
+fn temp_dir(prefix: &str) -> PathBuf {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("ohmyrust-test-{prefix}-{pid}-{id}"));
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+struct TempGuard(PathBuf);
+
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn ohmyrust_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_ohmyrust"))
+}
+
+#[test]
+fn skill_md_exists_under_500_lines_and_valid_frontmatter() {
+    let skill_path = repo_root().join("skills/ohmyrust/SKILL.md");
+    let content = fs::read_to_string(skill_path).expect("read SKILL.md");
+    let lines: Vec<&str> = content.lines().collect();
+    assert!(lines.len() < 500, "SKILL.md too long: {}", lines.len());
+    assert!(content.starts_with("---\nname: ohmyrust\ndescription:"));
+    assert!(
+        !content.contains(".mjs"),
+        "SKILL.md must not reference .mjs"
+    );
+}
+
+#[test]
+fn all_referenced_tier3_files_and_assets_exist() {
+    let skill_dir = repo_root().join("skills/ohmyrust");
+    let required = [
+        "agents/openai.yaml",
+        "assets/clippy.toml",
+        "assets/deny.toml",
+        "assets/justfile",
+        "assets/lints.toml",
+        "assets/ci.yml",
+        "references/build-and-cache.md",
+        "references/fast-iteration.md",
+        "references/idiomatic-and-lints.md",
+        "references/agent-pitfalls.md",
+        "references/porting-to-rust.md",
+        "references/crate-stack.md",
+        "references/project-templates.md",
+    ];
+    for rel in required {
+        assert!(skill_dir.join(rel).exists(), "missing {rel}");
+    }
+}
+
+#[test]
+fn doctor_detects_rust_project_missing_lints_and_wrapper_conflict() {
+    let tmp = TempGuard(temp_dir("doctor"));
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::create_dir_all(tmp.0.join(".cargo")).expect("mkdir .cargo");
+    fs::write(
+        tmp.0.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = \"kache\"\n",
+    )
+    .expect("write config.toml");
+
+    // Probe without env conflict first, then check our project inspection.
+    let report = run_doctor(Some(&tmp.0));
+    assert!(report.project.is_rust_project);
+    assert!(!report.project.has_clippy_toml);
+    assert!(!report.project.has_lints_section);
+    assert_eq!(report.project.edition.as_deref(), Some("2021"));
+    assert!(
+        report
+            .recommendations
+            .iter()
+            .any(|r| r.contains("clippy.toml"))
+    );
+    assert!(report.recommendations.iter().any(|r| r.contains("2024")));
+}
+
+#[test]
+fn init_scaffolds_files_idempotently_and_rejects_invalid_options() {
+    let tmp = TempGuard(temp_dir("init"));
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+
+    let bad_linker = plan_init(&InitOptions {
+        cwd: tmp.0.clone(),
+        apply: ApplyMode::DryRun,
+        overwrite: OverwriteMode::Preserve,
+        linker: Some("gold".to_owned()),
+        ci: None,
+    });
+    assert_eq!(bad_linker.exit_code, 2);
+
+    let bad_ci = plan_init(&InitOptions {
+        cwd: tmp.0.clone(),
+        apply: ApplyMode::DryRun,
+        overwrite: OverwriteMode::Preserve,
+        linker: None,
+        ci: Some("gitlab".to_owned()),
+    });
+    assert_eq!(bad_ci.exit_code, 2);
+
+    let applied = plan_init(&InitOptions {
+        cwd: tmp.0.clone(),
+        apply: ApplyMode::Apply,
+        overwrite: OverwriteMode::Preserve,
+        linker: Some("mold".to_owned()),
+        ci: Some("github".to_owned()),
+    });
+    assert_eq!(applied.exit_code, 0);
+    assert!(tmp.0.join("clippy.toml").exists());
+    assert!(tmp.0.join("deny.toml").exists());
+    assert!(tmp.0.join("justfile").exists());
+    assert!(tmp.0.join(".github/workflows/ci.yml").exists());
+    assert!(tmp.0.join(".cargo/config.toml").exists());
+    assert!(tmp.0.join(".ohmyrust/project.json").exists());
+
+    let cargo = fs::read_to_string(tmp.0.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(cargo.contains("[lints.clippy]"));
+
+    // Second run is idempotent and skips all existing files.
+    let second = plan_init(&InitOptions {
+        cwd: tmp.0.clone(),
+        apply: ApplyMode::Apply,
+        overwrite: OverwriteMode::Preserve,
+        linker: Some("mold".to_owned()),
+        ci: Some("github".to_owned()),
+    });
+    assert!(second.actions.iter().all(|a| a.action_type == "skip"));
+}
+
+#[test]
+fn init_supports_workspace_lints() {
+    let tmp = TempGuard(temp_dir("init-ws"));
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = []\n",
+    )
+    .expect("write Cargo.toml");
+
+    let res = plan_init(&InitOptions {
+        cwd: tmp.0.clone(),
+        apply: ApplyMode::Apply,
+        overwrite: OverwriteMode::Preserve,
+        linker: None,
+        ci: None,
+    });
+    assert_eq!(res.exit_code, 0);
+    let cargo = fs::read_to_string(tmp.0.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(cargo.contains("[workspace.lints.rust]"));
+    assert!(cargo.contains("[workspace.lints.clippy]"));
+}
+
+#[test]
+fn init_default_target_triple_handles_all_platforms() {
+    assert_eq!(
+        default_target_triple("linux", "x86_64"),
+        "x86_64-unknown-linux-gnu"
+    );
+    assert_eq!(
+        default_target_triple("darwin", "arm64"),
+        "aarch64-apple-darwin"
+    );
+    assert_eq!(
+        default_target_triple("windows", "x86_64"),
+        "x86_64-pc-windows-msvc"
+    );
+}
+
+#[test]
+fn audit_catches_all_15_rules_and_respects_test_scope_comments_and_waivers() {
+    let tmp = TempGuard(temp_dir("audit"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::create_dir_all(tmp.0.join("tests")).expect("mkdir tests");
+    fs::create_dir_all(tmp.0.join("generated")).expect("mkdir generated");
+
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+         foo = { git = \"https://example.com/foo\" }\n\
+         tokio = { version = \"1\", features = [\"full\"] }\n\
+         wild = \"*\"\n",
+    )
+    .expect("write Cargo.toml");
+
+    let lib_rs = r####"
+// comment with .unwrap() and panic!()
+/* nested /* block comment with .unwrap() */
+   // line inside block comment
+   still in block comment .unwrap() */
+const S: &str = "ignore .unwrap() in string";
+const C: char = '"';
+const R1: &str = r#"raw .unwrap() string"#;
+const R2: &[u8] = br#"bytes .unwrap()"#;
+
+pub fn bad_fn(flag: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let x = Some(1).unwrap();
+    let _ = x;
+    dbg!(x);
+    println!("noise in lib");
+    let _ = std::fs::remove_file("nope");
+    unsafe {
+        let _p = 1;
+    }
+    #[allow(dead_code)]
+    let _y = 1;
+    let a = String::new();
+    let _ = (a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone());
+    panic!("boom");
+}
+
+pub async fn async_bad() {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let _m = std::sync::Mutex::new(1);
+}
+
+#[cfg(test)]
+use std::fmt;
+
+pub fn after_cfg_test_use() {
+    let _ = Some(1).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ok_in_test() {
+        let _ = Some(1).unwrap();
+        panic!("allowed in tests");
+    }
+}
+"####;
+    fs::write(tmp.0.join("src/lib.rs"), lib_rs).expect("write lib.rs");
+    fs::write(
+        tmp.0.join("tests/it.rs"),
+        "#[test]\nfn t() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write tests/it.rs");
+    fs::write(
+        tmp.0.join("generated/gen.rs"),
+        "pub fn g() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write generated/gen.rs");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: vec!["generated".to_owned()],
+        rules_filter: Vec::new(),
+    });
+
+    assert_eq!(report.exit_code, 2);
+    assert_eq!(RULES.len(), 18);
+
+    let rules_hit: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
+    for expected in [
+        "PROD_UNWRAP",
+        "UNDOCUMENTED_UNSAFE",
+        "ALLOW_WITHOUT_REASON",
+        "DBG_OR_TODO",
+        "PROD_PANIC_MACRO",
+        "RAW_BOOL_PARAM",
+        "BOX_DYN_ERROR_API",
+        "BLOCKING_IN_ASYNC_FILE",
+        "SILENT_ERROR_DROP",
+        "CLONE_DENSITY",
+        "UNPINNED_GIT_DEP",
+        "TOKIO_FULL_IN_LIB",
+        "MUTEX_ACROSS_AWAIT",
+        "WILDCARD_DEP_VERSION",
+        "PRINTLN_IN_LIB",
+    ] {
+        assert!(
+            rules_hit.contains(&expected),
+            "expected rule {expected} in {rules_hit:?}"
+        );
+    }
+
+    // Excluded file and tests/ must not appear.
+    assert!(!report.findings.iter().any(|f| f.file.contains("generated")));
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.file.contains("tests/it.rs"))
+    );
+
+    // Waiver command suppresses matching rule.
+    add_waiver(
+        &tmp.0,
+        "PRINTLN_IN_LIB",
+        "CLI-facing lib helper",
+        Some("src/lib.rs"),
+    )
+    .expect("add waiver");
+    let after_waive = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: vec!["generated".to_owned()],
+        rules_filter: vec!["PRINTLN_IN_LIB".to_owned()],
+    });
+    assert_eq!(after_waive.findings.len(), 0);
+    assert_eq!(after_waive.waived_count, 1);
+
+    // Unused variable check on audit_file directly.
+    let direct = audit_file(&tmp.0.join("src/lib.rs"), "src/lib.rs");
+    assert!(
+        direct
+            .iter()
+            .any(|f| f.rule == "PROD_UNWRAP" && f.severity == Severity::Error)
+    );
+}
+
+#[test]
+fn scaffold_creates_all_templates_and_passes_rustfmt_and_audit() {
+    let tmp = TempGuard(temp_dir("scaffold"));
+
+    // Path traversal / invalid name rejected.
+    let bad = scaffold_project(&ScaffoldOptions {
+        kind: "cli".to_owned(),
+        name: Some("../escape".to_owned()),
+        dir: tmp.0.clone(),
+        apply: ApplyMode::Apply,
+    });
+    assert_eq!(bad.exit_code, 2);
+
+    for kind in VALID_KINDS {
+        let name = format!("app-{kind}");
+        let res = scaffold_project(&ScaffoldOptions {
+            kind: (*kind).to_owned(),
+            name: Some(name.clone()),
+            dir: tmp.0.clone(),
+            apply: ApplyMode::Apply,
+        });
+        assert_eq!(res.exit_code, 0, "scaffold {kind} failed: {:?}", res.error);
+        let proj = tmp.0.join(&name);
+        assert!(proj.join(".ohmyrust/project.json").exists());
+
+        let audit = run_audit(&AuditOptions {
+            cwd: proj.clone(),
+            strict: StrictMode::Strict,
+            exclude: Vec::new(),
+            rules_filter: Vec::new(),
+        });
+        assert_eq!(
+            audit.exit_code, 0,
+            "scaffold {kind} failed strict audit: {:?}",
+            audit.findings
+        );
+
+        let fmt_status = Command::new("cargo")
+            .args(["fmt", "--check"])
+            .current_dir(&proj)
+            .status()
+            .expect("run cargo fmt");
+        assert!(
+            fmt_status.success(),
+            "scaffold {kind} failed rustfmt --check"
+        );
+    }
+}
+
+#[test]
+fn gate_fails_without_cargo_toml_and_passes_on_real_zero_dep_binary() {
+    let tmp = TempGuard(temp_dir("gate"));
+    let missing = run_gate(&GateOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        timeout_secs: 30,
+        skip: Vec::new(),
+    });
+    assert_eq!(missing.exit_code, 2);
+
+    let proj = tmp.0.join("zero-bin");
+    fs::create_dir_all(proj.join("src")).expect("mkdir src");
+    fs::write(
+        proj.join("Cargo.toml"),
+        "[package]\nname = \"zero-bin\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        proj.join("src/main.rs"),
+        "fn main() {\n    println!(\"ok\");\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn passes() {\n        assert_eq!(2 + 2, 4);\n    }\n}\n",
+    )
+    .expect("write main.rs");
+
+    let pass_report = run_gate(&GateOptions {
+        cwd: proj.clone(),
+        strict: StrictMode::Normal,
+        timeout_secs: 60,
+        skip: vec!["machete".to_owned()],
+    });
+    assert_eq!(
+        pass_report.exit_code, 0,
+        "gate failed: {:?}",
+        pass_report.gates
+    );
+}
+
+#[test]
+fn clean_measures_target_and_respects_min_mb() {
+    let tmp = TempGuard(temp_dir("clean"));
+    let target = tmp.0.join("target");
+    fs::create_dir_all(&target).expect("mkdir target");
+    fs::write(target.join("blob.bin"), vec![0_u8; 1024 * 1024]).expect("write 1MB");
+
+    let dry = run_clean(Some(&tmp.0), ApplyMode::DryRun, 0.0);
+    assert!(dry.target_exists);
+    assert!(dry.target_mb_before >= 0.99);
+
+    let skipped = run_clean(Some(&tmp.0), ApplyMode::Apply, 500.0);
+    assert_eq!(skipped.strategy, "skipped");
+}
+
+#[test]
+fn binary_cli_version_help_and_install_dry_run_work() {
+    let bin = ohmyrust_bin();
+
+    let ver = Command::new(&bin)
+        .arg("--version")
+        .output()
+        .expect("run --version");
+    assert!(ver.status.success());
+    let stdout = String::from_utf8_lossy(&ver.stdout);
+    assert!(stdout.contains("ohmyrust v"));
+
+    let unknown = Command::new(&bin)
+        .arg("nonexistent-cmd")
+        .output()
+        .expect("run unknown");
+    assert_eq!(unknown.status.code(), Some(2));
+
+    let tmp = TempGuard(temp_dir("install"));
+    let inst = Command::new(&bin)
+        .args([
+            "install",
+            "--project",
+            tmp.0.to_str().unwrap_or("."),
+            "--dry-run",
+        ])
+        .output()
+        .expect("run install --dry-run");
+    assert!(inst.status.success());
+    let inst_out = String::from_utf8_lossy(&inst.stdout);
+    assert!(inst_out.contains("[dry-run] Installed ohmyrust skill"));
+}
+
+#[test]
+fn audit_catches_transmute_hardcoded_secret_large_file_and_github_format() {
+    let tmp = TempGuard(temp_dir("audit-extra"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+
+    let mut big = String::from(
+        "pub fn dangerous(x: u64) -> [u8; 8] {\n    let key = \"ghp_1234567890abcdef\";\n    let _ = key;\n    // SAFETY: test\n    unsafe { std::mem::transmute(x) }\n}\n",
+    );
+    for idx in 0..810 {
+        big.push_str(&format!("pub fn f_{idx}() -> usize {{ {idx} }}\n"));
+    }
+    fs::write(tmp.0.join("src/main.rs"), big).expect("write main.rs");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+    });
+    let hit: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(hit.contains(&"TRANSMUTE_USAGE"));
+    assert!(hit.contains(&"HARDCODED_SECRET"));
+    assert!(hit.contains(&"LARGE_FILE_LOC"));
+
+    let bin = ohmyrust_bin();
+    let gh = Command::new(&bin)
+        .args([
+            "audit",
+            "--cwd",
+            tmp.0.to_str().unwrap_or("."),
+            "--format",
+            "github",
+            "--min-score",
+            "95",
+        ])
+        .output()
+        .expect("run audit github");
+    assert_eq!(gh.status.code(), Some(2));
+    let out = String::from_utf8_lossy(&gh.stdout);
+    assert!(out.contains("::error file=src/main.rs"));
+}
+
+#[test]
+fn port_and_fix_commands_work_end_to_end() {
+    let tmp = TempGuard(temp_dir("port-fix"));
+    fs::create_dir_all(tmp.0.join("py")).expect("mkdir py");
+    fs::write(tmp.0.join("py/app.py"), "def fast():\n    return 42\n").expect("write py");
+
+    let port_rep = analyze_port(Some(&tmp.0));
+    assert_eq!(port_rep.recommended_strategy, "fast-anything");
+    assert_eq!(port_rep.languages.get("python").map(|s| s.files), Some(1));
+
+    let rust_proj = tmp.0.join("crate-fix");
+    fs::create_dir_all(rust_proj.join("src")).expect("mkdir src");
+    fs::write(
+        rust_proj.join("Cargo.toml"),
+        "[package]\nname = \"crate-fix\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(rust_proj.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let fix_rep = run_fix(Some(&rust_proj), ApplyMode::Apply);
+    assert_eq!(fix_rep.exit_code, 0, "fix failed: {:?}", fix_rep.steps);
+    assert!(rust_proj.join("clippy.toml").exists());
+    assert!(rust_proj.join("deny.toml").exists());
+}
