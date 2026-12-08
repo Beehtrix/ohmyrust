@@ -57,15 +57,15 @@ AI coding agents can write Rust that compiles—yet still burn context and disk 
 Pure Rust (`edition = "2024"`). Zero external crate dependencies.
 
 ```bash
-cargo install --path .
-ohmyrust install
+cargo install ohmyrust
+ohmyrust install --mcp
 ```
 
-Or install directly from GitHub:
+Or install from GitHub / local source:
 
 ```bash
 cargo install --git https://github.com/agnogad/ohmyrust
-ohmyrust install
+# or: cargo install --path .
 ```
 
 The installer embeds the full `skills/ohmyrust/` bundle inside the binary, detects installed coding agents on your machine, and writes the skill into each one:
