@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::assets::SKILL_BUNDLE;
 use crate::cli::ApplyMode;
 use crate::fs_util::{home_dir, resolve_cwd};
+use crate::mcp_install::{McpInstallAction, McpInstallScope, run_mcp_install};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallAction {
@@ -77,17 +78,25 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut scope = InstallScope::Detected;
     let mut project_dir: Option<Option<PathBuf>> = None;
     let mut target_name: Option<String> = None;
+    let mut with_mcp = false;
+    let mut mcp_only = false;
 
     let mut idx = 0;
     while idx < args.len() {
         let arg = &args[idx];
         if arg == "--help" || arg == "-h" {
             println!(
-                "Usage: ohmyrust install [--project [dir]] [--target <name>] [--all] [--dry-run] [--uninstall]\n\n\
-                 Targets: claude, codex, gemini, cursor, opencode, agents, copilot (with --project)\n\
+                "Usage: ohmyrust install [--project [dir]] [--target <name>] [--all] [--mcp] [--mcp-only] [--dry-run] [--uninstall]\n\n\
+                 Skill targets: claude, codex, gemini, cursor, opencode, agents, copilot (with --project)\n\
+                 MCP targets:   claude, codex, gemini, antigravity, cursor, opencode, copilot (with --project)\n\
                  Default: installs embedded skill bundle to existing agent skill directories (or ~/.agents/skills/ohmyrust)."
             );
             return 0;
+        } else if arg == "--mcp" {
+            with_mcp = true;
+        } else if arg == "--mcp-only" {
+            with_mcp = true;
+            mcp_only = true;
         } else if arg == "--dry-run" {
             apply = ApplyMode::DryRun;
         } else if arg == "--uninstall" {
@@ -112,13 +121,34 @@ pub fn run_cli(args: &[String]) -> i32 {
         idx += 1;
     }
 
+    let mcp_scope = if scope == InstallScope::All {
+        McpInstallScope::All
+    } else {
+        McpInstallScope::Detected
+    };
+    let mcp_action = if action == InstallAction::Uninstall {
+        McpInstallAction::Uninstall
+    } else {
+        McpInstallAction::Install
+    };
+
+    if mcp_only {
+        return run_mcp_install(
+            project_dir,
+            target_name.as_deref(),
+            mcp_scope,
+            mcp_action,
+            apply,
+        );
+    }
+
     let prefix = if apply == ApplyMode::DryRun {
         "[dry-run] "
     } else {
         ""
     };
 
-    if let Some(proj_opt) = project_dir {
+    if let Some(proj_opt) = project_dir.clone() {
         let base_dir = resolve_cwd(proj_opt.as_deref());
         let is_copilot = target_name.as_deref() == Some("copilot");
         let dest = if is_copilot {
@@ -145,11 +175,20 @@ pub fn run_cli(args: &[String]) -> i32 {
             return 1;
         }
         println!("{prefix}Installed ohmyrust skill -> {}", dest.display());
+        if with_mcp {
+            return run_mcp_install(
+                project_dir,
+                target_name.as_deref(),
+                mcp_scope,
+                mcp_action,
+                apply,
+            );
+        }
         return 0;
     }
 
     let targets = global_targets();
-    if let Some(name) = target_name {
+    if let Some(name) = target_name.clone() {
         let Some((_, dest)) = targets.iter().find(|(n, _)| *n == name) else {
             let valid: Vec<&str> = targets.iter().map(|(n, _)| *n).collect();
             eprintln!("Unknown target: {name}. Valid: {}", valid.join(", "));
@@ -172,6 +211,9 @@ pub fn run_cli(args: &[String]) -> i32 {
             return 1;
         }
         println!("{prefix}Installed ohmyrust skill -> {}", dest.display());
+        if with_mcp {
+            return run_mcp_install(None, Some(&name), mcp_scope, mcp_action, apply);
+        }
         return 0;
     }
 
@@ -212,6 +254,10 @@ pub fn run_cli(args: &[String]) -> i32 {
             return 1;
         }
         println!("{prefix}Installed (agents) -> {}", agents_dest.display());
+    }
+
+    if with_mcp {
+        return run_mcp_install(project_dir, None, mcp_scope, mcp_action, apply);
     }
 
     0

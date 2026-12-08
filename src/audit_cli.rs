@@ -65,6 +65,91 @@ enum AuditFormat {
     Human,
     Json,
     Github,
+    Sarif,
+}
+
+fn to_sarif(report: &AuditReport) -> JsonValue {
+    let rules_json: Vec<JsonValue> = RULES
+        .iter()
+        .map(|r| {
+            JsonValue::from_pairs(vec![
+                ("id", JsonValue::String(r.id.to_owned())),
+                (
+                    "shortDescription",
+                    JsonValue::from_pairs(vec![("text", JsonValue::String(r.summary.to_owned()))]),
+                ),
+            ])
+        })
+        .collect();
+
+    let results_json: Vec<JsonValue> = report
+        .findings
+        .iter()
+        .map(|f| {
+            let level = match f.severity {
+                Severity::Error => "error",
+                Severity::Warn => "warning",
+            };
+            JsonValue::from_pairs(vec![
+                ("ruleId", JsonValue::String(f.rule.clone())),
+                ("level", JsonValue::String(level.to_owned())),
+                (
+                    "message",
+                    JsonValue::from_pairs(vec![("text", JsonValue::String(f.message.clone()))]),
+                ),
+                (
+                    "locations",
+                    JsonValue::Array(vec![JsonValue::from_pairs(vec![(
+                        "physicalLocation",
+                        JsonValue::from_pairs(vec![
+                            (
+                                "artifactLocation",
+                                JsonValue::from_pairs(vec![(
+                                    "uri",
+                                    JsonValue::String(f.file.clone()),
+                                )]),
+                            ),
+                            (
+                                "region",
+                                JsonValue::from_pairs(vec![(
+                                    "startLine",
+                                    JsonValue::Integer(i64::try_from(f.line).unwrap_or(1)),
+                                )]),
+                            ),
+                        ]),
+                    )])]),
+                ),
+            ])
+        })
+        .collect();
+
+    JsonValue::from_pairs(vec![
+        (
+            "$schema",
+            JsonValue::String(
+                "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json"
+                    .to_owned(),
+            ),
+        ),
+        ("version", JsonValue::String("2.1.0".to_owned())),
+        (
+            "runs",
+            JsonValue::Array(vec![JsonValue::from_pairs(vec![
+                (
+                    "tool",
+                    JsonValue::from_pairs(vec![(
+                        "driver",
+                        JsonValue::from_pairs(vec![
+                            ("name", JsonValue::String("ohmyrust".to_owned())),
+                            ("version", JsonValue::String(crate::VERSION.to_owned())),
+                            ("rules", JsonValue::Array(rules_json)),
+                        ]),
+                    )]),
+                ),
+                ("results", JsonValue::Array(results_json)),
+            ])]),
+        ),
+    ])
 }
 
 fn push_csv(target: &mut Vec<String>, csv: &str) {
@@ -94,6 +179,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             format = match args[idx + 1].as_str() {
                 "json" => AuditFormat::Json,
                 "github" => AuditFormat::Github,
+                "sarif" => AuditFormat::Sarif,
                 _ => AuditFormat::Human,
             };
             idx += 1;
@@ -101,6 +187,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             format = match val {
                 "json" => AuditFormat::Json,
                 "github" => AuditFormat::Github,
+                "sarif" => AuditFormat::Sarif,
                 _ => AuditFormat::Human,
             };
         } else if arg == "--min-score" && idx + 1 < args.len() {
@@ -153,7 +240,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     .collect();
                 println!("{}", JsonValue::Array(list).to_pretty_string());
             }
-            AuditFormat::Human | AuditFormat::Github => {
+            AuditFormat::Human | AuditFormat::Github | AuditFormat::Sarif => {
                 for r in RULES {
                     println!("{:<24} {:<6} {}", r.id, r.severity.as_str(), r.summary);
                 }
@@ -178,6 +265,7 @@ pub fn run_cli(args: &[String]) -> i32 {
 
     match format {
         AuditFormat::Json => println!("{}", report.to_json().to_pretty_string()),
+        AuditFormat::Sarif => println!("{}", to_sarif(&report).to_pretty_string()),
         AuditFormat::Github => {
             for f in &report.findings {
                 let level = match f.severity {

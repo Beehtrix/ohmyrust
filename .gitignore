@@ -1,4 +1,4 @@
 target/
-.ohmyrust/cache/
+.ohmyrust/
 .DS_Store
 *.log

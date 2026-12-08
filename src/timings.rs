@@ -1,0 +1,264 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::cli::OutputMode;
+use crate::fs_util::{resolve_cwd, run_command_with_timeout};
+use crate::json::JsonValue;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingsAction {
+    InspectOnly,
+    RunBuild,
+}
+
+#[derive(Debug, Clone)]
+pub struct CrateTiming {
+    pub name: String,
+    pub duration_secs: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimingsReport {
+    pub status: String,
+    pub exit_code: i32,
+    pub cwd: PathBuf,
+    pub report_path: Option<PathBuf>,
+    pub slowest_crates: Vec<CrateTiming>,
+    pub note: Option<String>,
+}
+
+fn find_latest_timing_html(cwd: &Path) -> Option<PathBuf> {
+    let dir = cwd.join("target").join("cargo-timings");
+    let entries = fs::read_dir(&dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("cargo-timing") || !name_str.ends_with(".html") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && let Ok(mtime) = meta.modified()
+        {
+            match &best {
+                Some((prev, _)) if mtime <= *prev => {}
+                _ => best = Some((mtime, path)),
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Extract crate timing entries from `cargo build --timings` HTML (`UNIT_DATA` JSON array).
+pub fn parse_timing_html(html: &str) -> Vec<CrateTiming> {
+    let mut results = Vec::new();
+    let Some(start) = html.find("UNIT_DATA") else {
+        return results;
+    };
+    let rest = &html[start..];
+    let Some(arr_start) = rest.find('[') else {
+        return results;
+    };
+    let slice = &rest[arr_start..];
+    let end = slice.find("];").unwrap_or(slice.len());
+    let body = &slice[..end];
+
+    for chunk in body.split('{').skip(1) {
+        let name = extract_json_str_field(chunk, "\"name\"");
+        let dur = extract_json_num_field(chunk, "\"duration\"");
+        if let (Some(n), Some(d)) = (name, dur) {
+            results.push(CrateTiming {
+                name: n,
+                duration_secs: (d * 100.0).round() / 100.0,
+            });
+        }
+    }
+
+    results.sort_by(|a, b| {
+        b.duration_secs
+            .partial_cmp(&a.duration_secs)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    results.truncate(15);
+    results
+}
+
+fn extract_json_str_field(chunk: &str, key: &str) -> Option<String> {
+    let pos = chunk.find(key)?;
+    let after = chunk[pos + key.len()..].trim_start();
+    let after_colon = after.strip_prefix(':')?.trim_start();
+    let after_quote = after_colon.strip_prefix('"')?;
+    let end = after_quote.find('"')?;
+    Some(after_quote[..end].to_owned())
+}
+
+fn extract_json_num_field(chunk: &str, key: &str) -> Option<f64> {
+    let pos = chunk.find(key)?;
+    let after = chunk[pos + key.len()..].trim_start();
+    let after_colon = after.strip_prefix(':')?.trim_start();
+    let num_str: String = after_colon
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    num_str.parse::<f64>().ok()
+}
+
+pub fn analyze_timings(cwd_opt: Option<&Path>, action: TimingsAction) -> TimingsReport {
+    let cwd = resolve_cwd(cwd_opt);
+    if !cwd.join("Cargo.toml").exists() {
+        return TimingsReport {
+            status: "fail".to_owned(),
+            exit_code: 2,
+            cwd,
+            report_path: None,
+            slowest_crates: Vec::new(),
+            note: Some("No Cargo.toml found in target directory.".to_owned()),
+        };
+    }
+
+    if action == TimingsAction::RunBuild {
+        match run_command_with_timeout(
+            "cargo",
+            &["build", "--timings"],
+            Some(&cwd),
+            Duration::from_secs(180),
+        ) {
+            Ok(res) if res.exit_code != 0 => {
+                return TimingsReport {
+                    status: "fail".to_owned(),
+                    exit_code: 2,
+                    cwd,
+                    report_path: None,
+                    slowest_crates: Vec::new(),
+                    note: Some(format!(
+                        "cargo build --timings failed (exit {})",
+                        res.exit_code
+                    )),
+                };
+            }
+            Err(err) => {
+                return TimingsReport {
+                    status: "fail".to_owned(),
+                    exit_code: 2,
+                    cwd,
+                    report_path: None,
+                    slowest_crates: Vec::new(),
+                    note: Some(err.to_string()),
+                };
+            }
+            Ok(_) => {}
+        }
+    }
+
+    let Some(report_path) = find_latest_timing_html(&cwd) else {
+        return TimingsReport {
+            status: "ok".to_owned(),
+            exit_code: 0,
+            cwd,
+            report_path: None,
+            slowest_crates: Vec::new(),
+            note: Some(
+                "No timing report found in target/cargo-timings/. Run `ohmyrust timings --run` to generate one."
+                    .to_owned(),
+            ),
+        };
+    };
+
+    let html = fs::read_to_string(&report_path).unwrap_or_default();
+    let slowest_crates = parse_timing_html(&html);
+
+    TimingsReport {
+        status: "ok".to_owned(),
+        exit_code: 0,
+        cwd,
+        report_path: Some(report_path),
+        slowest_crates,
+        note: None,
+    }
+}
+
+impl TimingsReport {
+    pub fn to_json(&self) -> JsonValue {
+        let crates_json: Vec<JsonValue> = self
+            .slowest_crates
+            .iter()
+            .map(|c| {
+                JsonValue::from_pairs(vec![
+                    ("name", JsonValue::String(c.name.clone())),
+                    ("duration_secs", JsonValue::Number(c.duration_secs)),
+                ])
+            })
+            .collect();
+
+        JsonValue::from_pairs(vec![
+            ("status", JsonValue::String(self.status.clone())),
+            ("exit_code", JsonValue::Integer(i64::from(self.exit_code))),
+            (
+                "cwd",
+                JsonValue::String(self.cwd.to_string_lossy().into_owned()),
+            ),
+            (
+                "report_path",
+                match &self.report_path {
+                    Some(p) => JsonValue::String(p.to_string_lossy().into_owned()),
+                    None => JsonValue::Null,
+                },
+            ),
+            ("slowest_crates", JsonValue::Array(crates_json)),
+            (
+                "note",
+                match &self.note {
+                    Some(n) => JsonValue::String(n.clone()),
+                    None => JsonValue::Null,
+                },
+            ),
+        ])
+    }
+}
+
+pub fn run_cli(args: &[String]) -> i32 {
+    let mut cwd_arg: Option<PathBuf> = None;
+    let mut mode = OutputMode::Human;
+    let mut action = TimingsAction::InspectOnly;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        if arg == "--json" {
+            mode = OutputMode::Json;
+        } else if arg == "--run" {
+            action = TimingsAction::RunBuild;
+        } else if arg == "--cwd" && idx + 1 < args.len() {
+            cwd_arg = Some(PathBuf::from(&args[idx + 1]));
+            idx += 1;
+        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+            cwd_arg = Some(PathBuf::from(val));
+        }
+        idx += 1;
+    }
+
+    let report = analyze_timings(cwd_arg.as_deref(), action);
+    match mode {
+        OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),
+        OutputMode::Human => {
+            println!(
+                "ohmyrust timings — {} ({})",
+                report.status.to_uppercase(),
+                report.cwd.display()
+            );
+            if let Some(p) = &report.report_path {
+                println!("  Report: {}", p.display());
+            }
+            for c in &report.slowest_crates {
+                println!("  - {:<28} {:.2}s", c.name, c.duration_secs);
+            }
+            if let Some(note) = &report.note {
+                println!("  * {note}");
+            }
+        }
+    }
+
+    report.exit_code
+}

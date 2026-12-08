@@ -80,6 +80,9 @@ The installer embeds the full `skills/ohmyrust/` bundle inside the binary, detec
 | **Shared `.agents`** | `~/.agents/skills/ohmyrust` |
 
 ```bash
+ohmyrust install --mcp                 # install skills + auto-configure MCP across harnesses
+ohmyrust mcp install                   # configure MCP only (claude, codex, gemini, antigravity, cursor, opencode)
+ohmyrust mcp install --all             # configure MCP for all supported harnesses
 ohmyrust install --target claude       # install for a specific agent
 ohmyrust install --project /path/repo  # install into <repo>/.agents/skills/ohmyrust
 ohmyrust install --all                 # install to all agent directories
@@ -120,11 +123,12 @@ Idempotently adds [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.to
 
 ```bash
 ohmyrust audit --cwd /path/to/rust-project --exclude generated --json
+ohmyrust audit --format sarif > results.sarif
 ohmyrust audit --format github --min-score 80
 ohmyrust audit --rule PROD_UNWRAP,MUTEX_ACROSS_AWAIT --strict
 ohmyrust audit --list-rules --json
 ohmyrust waive PRINTLN_IN_LIB --reason "CLI-facing library helper" --file src/lib.rs
-ohmyrust fix --cwd /path/to/rust-project --apply
+ohmyrust fix --cwd /path/to/rust-project --apply --resolve-wrapper kache --pin-git
 ```
 
 Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, `BLOCKING_IN_ASYNC_FILE`, `SILENT_ERROR_DROP`, `CLONE_DENSITY`, `UNPINNED_GIT_DEP`, `TOKIO_FULL_IN_LIB`, `MUTEX_ACROSS_AWAIT`, `WILDCARD_DEP_VERSION`, `PRINTLN_IN_LIB`, `LARGE_FILE_LOC`, `TRANSMUTE_USAGE`, and `HARDCODED_SECRET` (exempting `#[cfg(test)]` and `tests/`, with waiver support in `.ohmyrust/project.json`), returning a `0–100` score.
@@ -153,6 +157,20 @@ ohmyrust gate --skip deny,machete
 ```
 
 Runs `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete` (with `--timeout` protection)—reporting `pass`, `fail`, or `degraded` per gate.
+
+---
+
+### 8. `deps`, `timings` &amp; `mcp` — Lockfile Duplicates, Build Bottlenecks &amp; MCP Server
+
+```bash
+ohmyrust deps --cwd /path/to/rust-project --json
+ohmyrust timings --cwd /path/to/rust-project --run --json
+ohmyrust mcp
+```
+
+- `deps`: Parses `Cargo.lock` for duplicate crate versions.
+- `timings`: Parses `cargo build --timings` HTML to list the slowest compiled crates.
+- `mcp`: Runs a zero-dependency stdio JSON-RPC 2.0 MCP server exposing `ohmyrust_doctor`, `ohmyrust_audit`, `ohmyrust_gate`, `ohmyrust_deps`, `ohmyrust_port`, `ohmyrust_clean`, and `ohmyrust_new`.
 
 ---
 

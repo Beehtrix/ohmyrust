@@ -7,7 +7,16 @@ use crate::cli::{ApplyMode, OutputMode};
 use crate::fs_util::{iso8601_now, resolve_cwd};
 use crate::json::JsonValue;
 
-pub const VALID_KINDS: &[&str] = &["cli", "lib", "service", "workspace", "rune-gui"];
+pub const VALID_KINDS: &[&str] = &[
+    "cli",
+    "lib",
+    "service",
+    "workspace",
+    "rune-gui",
+    "gpui",
+    "iced",
+    "egui",
+];
 
 #[derive(Debug, Clone)]
 pub struct ScaffoldOptions {
@@ -57,10 +66,7 @@ fn build_files(kind: &str, name: &str) -> BTreeMap<String, String> {
     files.insert("clippy.toml".to_owned(), CLIPPY_TOML.to_owned());
     files.insert("deny.toml".to_owned(), DENY_TOML.to_owned());
     files.insert("justfile".to_owned(), JUSTFILE.to_owned());
-    files.insert(
-        ".gitignore".to_owned(),
-        "target/\n.ohmyrust/cache/\n".to_owned(),
-    );
+    files.insert(".gitignore".to_owned(), "target/\n.ohmyrust/\n".to_owned());
 
     let project_meta = JsonValue::from_pairs(vec![
         ("kind", JsonValue::String(kind.to_owned())),
@@ -68,10 +74,12 @@ fn build_files(kind: &str, name: &str) -> BTreeMap<String, String> {
         ("lints", JsonValue::String("beautiful-rust".to_owned())),
         (
             "gui",
-            if kind == "rune-gui" {
-                JsonValue::String("anomalyco/rune".to_owned())
-            } else {
-                JsonValue::Null
+            match kind {
+                "rune-gui" => JsonValue::String("anomalyco/rune".to_owned()),
+                "gpui" => JsonValue::String("gpui".to_owned()),
+                "iced" => JsonValue::String("iced".to_owned()),
+                "egui" => JsonValue::String("eframe/egui".to_owned()),
+                _ => JsonValue::Null,
             },
         ),
         ("created_at", JsonValue::String(iso8601_now())),
@@ -183,6 +191,66 @@ fn build_files(kind: &str, name: &str) -> BTreeMap<String, String> {
                      fn greeting() -> &'static str {{\n    \"Pin anomalyco/rune dev rev in Cargo.toml to enable GPU + headless UI.\"\n}}\n\n\
                      fn main() {{\n    println!(\"{{}}\", greeting());\n}}\n\n\
                      #[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn greeting_is_non_empty() {{\n        assert!(!greeting().is_empty());\n    }}\n}}\n"
+                ),
+            );
+        }
+        "gpui" => {
+            files.insert(
+                "Cargo.toml".to_owned(),
+                format!(
+                    "[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                     [dependencies]\ngpui = \"0.2\"\ngpui-component = \"0.5\"\n\n{LINTS_TOML}"
+                ),
+            );
+            files.insert(
+                "src/main.rs".to_owned(),
+                format!(
+                    "// {mod_name}: Zed GPUI + gpui-component desktop app entrypoint.\n\
+                     use gpui::{{\n    App, AppContext, Application, Context, IntoElement, ParentElement, Render, Styled, Window,\n    WindowOptions, div,\n}};\n\n\
+                     struct RootView;\n\n\
+                     impl Render for RootView {{\n    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {{\n        div().size_full().child(\"{crate_name} — GPUI\")\n    }}\n}}\n\n\
+                     fn main() {{\n    Application::new().run(|cx: &mut App| {{\n        let _ = cx.open_window(WindowOptions::default(), |_window, cx| cx.new(|_| RootView));\n    }});\n}}\n"
+                ),
+            );
+        }
+        "iced" => {
+            files.insert(
+                "Cargo.toml".to_owned(),
+                format!(
+                    "[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                     [dependencies]\niced = \"0.13\"\n\n{LINTS_TOML}"
+                ),
+            );
+            files.insert(
+                "src/main.rs".to_owned(),
+                format!(
+                    "// {mod_name}: Elm-architecture wgpu GUI using iced.\n\
+                     use iced::Element;\n\
+                     use iced::widget::{{button, column, text}};\n\n\
+                     #[derive(Default)]\nstruct State {{\n    count: i64,\n}}\n\n\
+                     #[derive(Debug, Clone, Copy)]\nenum Message {{\n    Increment,\n}}\n\n\
+                     fn update(state: &mut State, message: Message) {{\n    match message {{\n        Message::Increment => state.count += 1,\n    }}\n}}\n\n\
+                     fn view(state: &State) -> Element<'_, Message> {{\n    column![\n        text(format!(\"Count: {{}}\", state.count)),\n        button(\"Increment\").on_press(Message::Increment),\n    ]\n    .into()\n}}\n\n\
+                     fn main() -> iced::Result {{\n    iced::run(\"{crate_name}\", update, view)\n}}\n"
+                ),
+            );
+        }
+        "egui" => {
+            files.insert(
+                "Cargo.toml".to_owned(),
+                format!(
+                    "[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                     [dependencies]\neframe = \"0.31\"\n\n{LINTS_TOML}"
+                ),
+            );
+            files.insert(
+                "src/main.rs".to_owned(),
+                format!(
+                    "// {mod_name}: Immediate-mode GUI using eframe / egui.\n\
+                     use eframe::egui;\n\n\
+                     #[derive(Default)]\nstruct AppState {{\n    counter: i64,\n}}\n\n\
+                     impl eframe::App for AppState {{\n    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {{\n        egui::CentralPanel::default().show(ctx, |ui| {{\n            ui.heading(\"{crate_name}\");\n            if ui.button(format!(\"Count: {{}}\", self.counter)).clicked() {{\n                self.counter += 1;\n            }}\n        }});\n    }}\n}}\n\n\
+                     fn main() -> eframe::Result {{\n    eframe::run_native(\n        \"{crate_name}\",\n        eframe::NativeOptions::default(),\n        Box::new(|_cc| Ok(Box::<AppState>::default())),\n    )\n}}\n"
                 ),
             );
         }

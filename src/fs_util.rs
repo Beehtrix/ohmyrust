@@ -197,3 +197,32 @@ pub fn tail_chars(s: &str, max_chars: usize) -> String {
 pub fn head_chars(s: &str, max_chars: usize) -> String {
     s.trim().chars().take(max_chars).collect()
 }
+
+pub fn has_gitignore_entry(content: &str, entry: &str) -> bool {
+    let bare = entry.trim_end_matches('/');
+    content.lines().any(|line| {
+        let t = line.trim();
+        t == entry || t == bare
+    })
+}
+
+pub fn ensure_gitignore_entry(cwd: &Path, entry: &str) -> std::io::Result<bool> {
+    let gitignore_path = cwd.join(".gitignore");
+    if gitignore_path.exists() {
+        let content = fs::read_to_string(&gitignore_path)?;
+        if has_gitignore_entry(&content, entry) {
+            return Ok(false);
+        }
+        let mut updated = content;
+        if !updated.is_empty() && !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        updated.push_str(entry);
+        updated.push('\n');
+        fs::write(&gitignore_path, updated)?;
+        Ok(true)
+    } else {
+        fs::write(&gitignore_path, format!("{entry}\n"))?;
+        Ok(true)
+    }
+}

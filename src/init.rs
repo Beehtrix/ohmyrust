@@ -4,8 +4,14 @@ use std::path::{Path, PathBuf};
 
 use crate::assets::{CI_YML, CLIPPY_TOML, DENY_TOML, JUSTFILE, LINTS_TOML};
 use crate::cli::{ApplyMode, OutputMode, OverwriteMode};
-use crate::fs_util::{iso8601_now, resolve_cwd};
+use crate::fs_util::{has_gitignore_entry, iso8601_now, resolve_cwd};
 use crate::json::JsonValue;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HooksMode {
+    None,
+    InstallPreCommit,
+}
 
 #[derive(Debug, Clone)]
 pub struct InitOptions {
@@ -14,6 +20,7 @@ pub struct InitOptions {
     pub overwrite: OverwriteMode,
     pub linker: Option<String>,
     pub ci: Option<String>,
+    pub hooks: HooksMode,
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +261,60 @@ pub fn plan_init(opts: &InitOptions) -> InitReport {
         });
     }
 
+    let gitignore_path = cwd.join(".gitignore");
+    if gitignore_path.exists() {
+        let existing = fs::read_to_string(&gitignore_path).unwrap_or_default();
+        if has_gitignore_entry(&existing, ".ohmyrust/") {
+            actions.push(InitAction {
+                action_type: "skip".to_owned(),
+                path: gitignore_path,
+                reason: Some(".ohmyrust/ already in .gitignore".to_owned()),
+                content: None,
+            });
+        } else {
+            let prefix = if existing.is_empty() || existing.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            actions.push(InitAction {
+                action_type: "append".to_owned(),
+                path: gitignore_path,
+                reason: None,
+                content: Some(format!("{prefix}.ohmyrust/\n")),
+            });
+        }
+    } else {
+        actions.push(InitAction {
+            action_type: "create".to_owned(),
+            path: gitignore_path,
+            reason: None,
+            content: Some("target/\n.ohmyrust/\n".to_owned()),
+        });
+    }
+
+    if opts.hooks == HooksMode::InstallPreCommit && cwd.join(".git").exists() {
+        let hook_path = cwd.join(".git").join("hooks").join("pre-commit");
+        let exists = hook_path.exists();
+        if exists && !force {
+            actions.push(InitAction {
+                action_type: "skip".to_owned(),
+                path: hook_path,
+                reason: Some("already exists".to_owned()),
+                content: None,
+            });
+        } else {
+            let hook_script =
+                "#!/usr/bin/env sh\nset -e\nohmyrust audit --strict\ncargo fmt --check\n";
+            actions.push(InitAction {
+                action_type: if exists { "overwrite" } else { "create" }.to_owned(),
+                path: hook_path,
+                reason: None,
+                content: Some(hook_script.to_owned()),
+            });
+        }
+    }
+
     let applied = opts.apply == ApplyMode::Apply;
     if applied {
         for action in &actions {
@@ -300,6 +361,24 @@ pub fn plan_init(opts: &InitOptions) -> InitReport {
                     cwd,
                     actions: Vec::new(),
                 };
+            }
+            #[cfg(unix)]
+            if action.path.ends_with("pre-commit") {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::metadata(&action.path) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o755);
+                    if let Err(e) = fs::set_permissions(&action.path, perms) {
+                        return InitReport {
+                            status: "error".to_owned(),
+                            exit_code: 2,
+                            error: Some(format!("Failed to chmod {}: {e}", action.path.display())),
+                            applied: false,
+                            cwd,
+                            actions: Vec::new(),
+                        };
+                    }
+                }
             }
         }
     }
@@ -363,6 +442,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut mode = OutputMode::Human;
     let mut linker: Option<String> = None;
     let mut ci: Option<String> = None;
+    let mut hooks = HooksMode::None;
 
     let mut idx = 0;
     while idx < args.len() {
@@ -373,6 +453,8 @@ pub fn run_cli(args: &[String]) -> i32 {
             apply = ApplyMode::DryRun;
         } else if arg == "--force" {
             overwrite = OverwriteMode::Force;
+        } else if arg == "--hooks" {
+            hooks = HooksMode::InstallPreCommit;
         } else if arg == "--json" {
             mode = OutputMode::Json;
         } else if arg == "--cwd" && idx + 1 < args.len() {
@@ -400,6 +482,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         overwrite,
         linker,
         ci,
+        hooks,
     });
 
     match mode {

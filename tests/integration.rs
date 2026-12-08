@@ -6,12 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ohmyrust::audit::{AuditOptions, RULES, Severity, audit_file, run_audit};
 use ohmyrust::clean::run_clean;
 use ohmyrust::cli::{ApplyMode, OverwriteMode, StrictMode};
+use ohmyrust::deps::analyze_deps;
 use ohmyrust::doctor::run_doctor;
-use ohmyrust::fix::run_fix;
+use ohmyrust::fix::{FixOptions, PinGitMode, run_fix, run_fix_with_options};
 use ohmyrust::gate::{GateOptions, run_gate};
-use ohmyrust::init::{InitOptions, default_target_triple, plan_init};
+use ohmyrust::init::{HooksMode, InitOptions, default_target_triple, plan_init};
+use ohmyrust::mcp::handle_mcp_request;
+use ohmyrust::mcp_install::{McpInstallAction, McpInstallScope, run_mcp_install};
 use ohmyrust::port::analyze_port;
 use ohmyrust::scaffold::{ScaffoldOptions, VALID_KINDS, scaffold_project};
+use ohmyrust::timings::parse_timing_html;
 use ohmyrust::waive::add_waiver;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -125,6 +129,7 @@ fn init_scaffolds_files_idempotently_and_rejects_invalid_options() {
         overwrite: OverwriteMode::Preserve,
         linker: Some("gold".to_owned()),
         ci: None,
+        hooks: HooksMode::None,
     });
     assert_eq!(bad_linker.exit_code, 2);
 
@@ -134,6 +139,7 @@ fn init_scaffolds_files_idempotently_and_rejects_invalid_options() {
         overwrite: OverwriteMode::Preserve,
         linker: None,
         ci: Some("gitlab".to_owned()),
+        hooks: HooksMode::None,
     });
     assert_eq!(bad_ci.exit_code, 2);
 
@@ -143,6 +149,7 @@ fn init_scaffolds_files_idempotently_and_rejects_invalid_options() {
         overwrite: OverwriteMode::Preserve,
         linker: Some("mold".to_owned()),
         ci: Some("github".to_owned()),
+        hooks: HooksMode::None,
     });
     assert_eq!(applied.exit_code, 0);
     assert!(tmp.0.join("clippy.toml").exists());
@@ -151,6 +158,8 @@ fn init_scaffolds_files_idempotently_and_rejects_invalid_options() {
     assert!(tmp.0.join(".github/workflows/ci.yml").exists());
     assert!(tmp.0.join(".cargo/config.toml").exists());
     assert!(tmp.0.join(".ohmyrust/project.json").exists());
+    let gitignore = fs::read_to_string(tmp.0.join(".gitignore")).expect("read .gitignore");
+    assert!(gitignore.contains(".ohmyrust/"));
 
     let cargo = fs::read_to_string(tmp.0.join("Cargo.toml")).expect("read Cargo.toml");
     assert!(cargo.contains("[lints.clippy]"));
@@ -162,6 +171,7 @@ fn init_scaffolds_files_idempotently_and_rejects_invalid_options() {
         overwrite: OverwriteMode::Preserve,
         linker: Some("mold".to_owned()),
         ci: Some("github".to_owned()),
+        hooks: HooksMode::None,
     });
     assert!(second.actions.iter().all(|a| a.action_type == "skip"));
 }
@@ -181,6 +191,7 @@ fn init_supports_workspace_lints() {
         overwrite: OverwriteMode::Preserve,
         linker: None,
         ci: None,
+        hooks: HooksMode::None,
     });
     assert_eq!(res.exit_code, 0);
     let cargo = fs::read_to_string(tmp.0.join("Cargo.toml")).expect("read Cargo.toml");
@@ -547,4 +558,159 @@ fn port_and_fix_commands_work_end_to_end() {
     assert_eq!(fix_rep.exit_code, 0, "fix failed: {:?}", fix_rep.steps);
     assert!(rust_proj.join("clippy.toml").exists());
     assert!(rust_proj.join("deny.toml").exists());
+}
+
+#[test]
+fn deps_timings_mcp_sarif_hooks_and_resolve_wrapper_work() {
+    let tmp = TempGuard(temp_dir("advanced"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::create_dir_all(tmp.0.join(".git/hooks")).expect("mkdir hooks");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"adv\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(tmp.0.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+    fs::write(
+        tmp.0.join("Cargo.lock"),
+        "[[package]]\nname = \"syn\"\nversion = \"1.0.109\"\n\n[[package]]\nname = \"syn\"\nversion = \"2.0.100\"\n",
+    )
+    .expect("write Cargo.lock");
+
+    // 1. deps duplicate detection
+    let deps_rep = analyze_deps(Some(&tmp.0));
+    assert_eq!(deps_rep.total_packages, 2);
+    assert_eq!(deps_rep.duplicates.len(), 1);
+    assert_eq!(deps_rep.duplicates[0].name, "syn");
+
+    // 2. timings HTML parser
+    let html = r#"<script>const UNIT_DATA = [{"name":"serde","duration":4.25},{"name":"syn","duration":7.8}];</script>"#;
+    let parsed = parse_timing_html(html);
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].name, "syn");
+
+    // 3. init --hooks
+    let init_hooks = plan_init(&InitOptions {
+        cwd: tmp.0.clone(),
+        apply: ApplyMode::Apply,
+        overwrite: OverwriteMode::Preserve,
+        linker: None,
+        ci: None,
+        hooks: HooksMode::InstallPreCommit,
+    });
+    assert_eq!(init_hooks.exit_code, 0);
+    assert!(tmp.0.join(".git/hooks/pre-commit").exists());
+
+    // 4. fix --resolve-wrapper
+    let fix_wrap = run_fix_with_options(&FixOptions {
+        cwd: tmp.0.clone(),
+        apply: ApplyMode::Apply,
+        resolve_wrapper: Some("kache".to_owned()),
+        pin_git: PinGitMode::Skip,
+    });
+    assert_eq!(
+        fix_wrap.exit_code, 0,
+        "fix_wrap failed: {:?}",
+        fix_wrap.steps
+    );
+    let cfg = fs::read_to_string(tmp.0.join(".cargo/config.toml")).expect("read config.toml");
+    assert!(cfg.contains("rustc-wrapper = \"kache\""));
+
+    // 5. audit --format sarif
+    fs::write(
+        tmp.0.join("src/main.rs"),
+        "fn main() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write main.rs with unwrap");
+    let bin = ohmyrust_bin();
+    let sarif = Command::new(&bin)
+        .args([
+            "audit",
+            "--cwd",
+            tmp.0.to_str().unwrap_or("."),
+            "--format",
+            "sarif",
+        ])
+        .output()
+        .expect("run sarif");
+    assert_eq!(sarif.status.code(), Some(2));
+    let sarif_out = String::from_utf8_lossy(&sarif.stdout);
+    assert!(sarif_out.contains("\"version\": \"2.1.0\""));
+    assert!(sarif_out.contains("PROD_UNWRAP"));
+
+    // 6. MCP JSON-RPC request handling
+    let init_reply =
+        handle_mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+            .expect("initialize reply");
+    assert!(init_reply.contains("\"protocolVersion\""));
+
+    let list_reply =
+        handle_mcp_request(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)
+            .expect("tools/list reply");
+    assert!(list_reply.contains("ohmyrust_doctor"));
+    assert!(list_reply.contains("ohmyrust_deps"));
+}
+
+#[test]
+fn mcp_install_supports_all_harnesses_and_preserves_existing_configs() {
+    let tmp = TempGuard(temp_dir("mcp-install"));
+
+    // Pre-existing config in .mcp.json and .codex/config.toml must be preserved.
+    fs::write(
+        tmp.0.join(".mcp.json"),
+        "{\n  \"mcpServers\": {\n    \"other\": { \"command\": \"other-bin\" }\n  }\n}\n",
+    )
+    .expect("write .mcp.json");
+    fs::create_dir_all(tmp.0.join(".codex")).expect("mkdir .codex");
+    fs::write(tmp.0.join(".codex/config.toml"), "model = \"gpt-5\"\n").expect("write config.toml");
+
+    let code = run_mcp_install(
+        Some(Some(tmp.0.clone())),
+        None,
+        McpInstallScope::All,
+        McpInstallAction::Install,
+        ApplyMode::Apply,
+    );
+    assert_eq!(code, 0);
+
+    let claude_mcp = fs::read_to_string(tmp.0.join(".mcp.json")).expect("read .mcp.json");
+    assert!(claude_mcp.contains("\"other\""));
+    assert!(claude_mcp.contains("\"ohmyrust\""));
+
+    let codex_toml =
+        fs::read_to_string(tmp.0.join(".codex/config.toml")).expect("read config.toml");
+    assert!(codex_toml.contains("model = \"gpt-5\""));
+    assert!(codex_toml.contains("[mcp_servers.ohmyrust]"));
+
+    let cursor_mcp =
+        fs::read_to_string(tmp.0.join(".cursor/mcp.json")).expect("read .cursor/mcp.json");
+    assert!(cursor_mcp.contains("\"mcpServers\""));
+    assert!(cursor_mcp.contains("\"ohmyrust\""));
+
+    let opencode_json =
+        fs::read_to_string(tmp.0.join("opencode.json")).expect("read opencode.json");
+    assert!(opencode_json.contains("\"type\": \"local\""));
+    assert!(opencode_json.contains("\"ohmyrust\""));
+
+    let vscode_mcp =
+        fs::read_to_string(tmp.0.join(".vscode/mcp.json")).expect("read .vscode/mcp.json");
+    assert!(vscode_mcp.contains("\"servers\""));
+    assert!(vscode_mcp.contains("\"ohmyrust\""));
+
+    // Uninstall removes ohmyrust while preserving existing entries.
+    let uninst = run_mcp_install(
+        Some(Some(tmp.0.clone())),
+        None,
+        McpInstallScope::All,
+        McpInstallAction::Uninstall,
+        ApplyMode::Apply,
+    );
+    assert_eq!(uninst, 0);
+    let claude_after = fs::read_to_string(tmp.0.join(".mcp.json")).expect("read .mcp.json after");
+    assert!(claude_after.contains("\"other\""));
+    assert!(!claude_after.contains("\"ohmyrust\""));
+    let codex_after =
+        fs::read_to_string(tmp.0.join(".codex/config.toml")).expect("read codex after");
+    assert!(codex_after.contains("model = \"gpt-5\""));
+    assert!(!codex_after.contains("[mcp_servers.ohmyrust]"));
 }

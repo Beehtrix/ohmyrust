@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::audit::RULES;
 use crate::cli::OutputMode;
-use crate::fs_util::{iso8601_now, resolve_cwd};
+use crate::fs_util::{ensure_gitignore_entry, iso8601_now, resolve_cwd};
 use crate::json::{JsonValue, parse_json};
 
 pub fn add_waiver(
@@ -59,6 +59,8 @@ pub fn add_waiver(
         .map_err(|e| format!("Failed to create {}: {e}", meta_dir.display()))?;
     fs::write(&meta_path, format!("{}\n", root.to_pretty_string()))
         .map_err(|e| format!("Failed to write {}: {e}", meta_path.display()))?;
+    ensure_gitignore_entry(cwd, ".ohmyrust/")
+        .map_err(|e| format!("Failed to update .gitignore: {e}"))?;
 
     Ok(JsonValue::from_pairs(vec![
         ("status", JsonValue::String("ok".to_owned())),

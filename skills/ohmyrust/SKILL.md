@@ -1,25 +1,35 @@
 ---
 name: ohmyrust
-description: Autonomous Rust engineering skill and CLI toolkit for AI coding agents. Scaffolds clean Rust projects (CLI, library, Axum service, workspace, anomalyco/rune GUI), audits environments and RUSTC_WRAPPER conflicts (kache, cargo-steward, cargo-gc, rust-cache), accelerates inner loops (blaze, relax, cranelift, bacon, nextest), enforces BeautifulRust lints and 12 static anti-pattern checks, manages ./target disk bloat, and guides parity-verified porting (fast-anything, rust-anything). Do not use for non-Rust projects with no Rust migration goal.
+description: Autonomous Rust engineering skill and CLI toolkit for AI coding agents. Scaffolds clean Rust projects (CLI, library, Axum service, workspace, GPU GUIs: anomalyco/rune, GPUI, Iced, egui), audits environments and RUSTC_WRAPPER conflicts (kache, cargo-steward, cargo-gc, rust-cache), accelerates inner loops (blaze, relax, cranelift, bacon, nextest), enforces BeautifulRust lints and 18 static anti-pattern checks, manages ./target disk bloat, and guides parity-verified porting (fast-anything, rust-anything). Do not use for non-Rust projects with no Rust migration goal.
 ---
 
 # ohmyrust
 
 Actionable Rust engineering workflow for AI coding agents: **bootstrap -> audit -> iterate -> clean -> gate**, backed by a zero-dependency pure-Rust `ohmyrust` CLI and persistent project memory (`.ohmyrust/project.json`).
 
-## Commands & Execution Flow
+## MCP-First Execution & Commands
 
-Match the user's intent to a command and run `ohmyrust` before editing Rust code:
+If the `ohmyrust` MCP server is connected, **automatically prefer its native MCP tools** (`ohmyrust_doctor`, `ohmyrust_audit`, `ohmyrust_gate`, `ohmyrust_deps`, `ohmyrust_port`, `ohmyrust_clean`, `ohmyrust_new`) instead of spawning shell commands. Fall back to the `ohmyrust` CLI when MCP is not configured.
+
+Auto-install into all detected harnesses (`claude`, `codex`, `gemini`, `antigravity`, `cursor`, `opencode`, `copilot`):
+```bash
+ohmyrust mcp install         # or: ohmyrust install --mcp
+```
+
+Match the user's intent to a tool or command before editing Rust code:
 
 | Command | Invocation | When to Use |
 |---|---|---|
 | `install` | `ohmyrust install [--project [dir]] [--target <name>] [--all]` | Installing the embedded `ohmyrust` skill bundle into coding agent directories |
-| `new <kind> <name>` | `ohmyrust new <cli\|lib\|service\|workspace\|rune-gui> <name> [--cwd <dir>] --json` | Starting a new Rust project or workspace with strict lints, `deny.toml`, `justfile`, and `.ohmyrust/project.json` already wired |
+| `new <kind> <name>` | `ohmyrust new <cli\|lib\|service\|workspace\|rune-gui\|gpui\|iced\|egui> <name> [--cwd <dir>] --json` | Starting a new Rust project or workspace with strict lints, `deny.toml`, `justfile`, and `.ohmyrust/project.json` already wired |
 | `doctor` | `ohmyrust doctor --json --cwd <root>` | Entering an existing Rust repo: detects installed tools, `RUSTC_WRAPPER` conflicts, `tokio` full-in-lib bloat, edition, and workspace state |
-| `init` | `ohmyrust init --cwd <root> --apply [--linker mold] [--ci github]` | Retrofitting an existing Rust repo with `BeautifulRust` lints, `clippy.toml`, `deny.toml`, `justfile`, CI, and `.ohmyrust/project.json` |
-| `audit` | `ohmyrust audit --cwd <root> [--strict] [--format github] [--min-score N] [--rule R1,R2] [--exclude d1,d2] [--list-rules] --json` | Sub-50ms zero-compile scan for 18 anti-patterns (`PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `SILENT_ERROR_DROP`, `MUTEX_ACROSS_AWAIT`, `TRANSMUTE_USAGE`, `HARDCODED_SECRET`, `LARGE_FILE_LOC`, `UNPINNED_GIT_DEP`, `CLONE_DENSITY`, etc.) + `0–100` score & waivers |
+| `init` | `ohmyrust init --cwd <root> --apply [--linker mold] [--ci github] [--hooks]` | Retrofitting an existing Rust repo with `BeautifulRust` lints, `clippy.toml`, `deny.toml`, `justfile`, CI, git pre-commit hook, and `.ohmyrust/project.json` |
+| `audit` | `ohmyrust audit --cwd <root> [--strict] [--format sarif\|github] [--min-score N] [--rule R1,R2] [--exclude d1,d2] [--list-rules] --json` | Sub-50ms zero-compile scan for 18 anti-patterns (`PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `SILENT_ERROR_DROP`, `MUTEX_ACROSS_AWAIT`, `TRANSMUTE_USAGE`, `HARDCODED_SECRET`, `LARGE_FILE_LOC`, `UNPINNED_GIT_DEP`, `CLONE_DENSITY`, etc.) + `0–100` score & waivers |
 | `waive` | `ohmyrust waive <RULE_ID> --reason "..." [--file <path>] --cwd <root>` | Recording a justified rule waiver in `.ohmyrust/project.json` |
-| `fix` | `ohmyrust fix --cwd <root> [--apply] [--json]` | Applying safe `init` configs, `cargo fmt`, `cargo clippy --fix`, and re-auditing |
+| `fix` | `ohmyrust fix --cwd <root> [--apply] [--resolve-wrapper kache] [--pin-git] [--json]` | Applying safe `init` configs, `cargo fmt`, `cargo clippy --fix`, `RUSTC_WRAPPER` resolution, git dep pinning, and re-auditing |
+| `deps` | `ohmyrust deps --cwd <root> [--json]` | Parsing `Cargo.lock` for duplicate crate versions |
+| `timings` | `ohmyrust timings --cwd <root> [--run] [--json]` | Parsing `cargo build --timings` to surface slowest compiled crates |
+| `mcp` | `ohmyrust mcp` | Running a stdio JSON-RPC 2.0 MCP server for AI coding agents |
 | `clean` | `ohmyrust clean --cwd <root> [--apply] [--min-mb N] --json` | Inspecting `./target` disk usage and compacting stale build artifacts via `cargo-gc` or `cargo-steward` |
 | `gate` | `ohmyrust gate --cwd <root> [--strict] [--skip s1,s2] --json` | Pre-completion gate: runs `audit` -> `fmt` -> `clippy -D warnings` -> `nextest`/`test` -> `doctest` -> `deny` -> `machete` (`--strict` fails on `degraded`) |
 | `port` | `ohmyrust port --cwd <root> [--json]` (and `references/porting-to-rust.md`) | Analyzing non-Rust codebases (`fast-anything` vs `rust-anything`) and detecting FFI bridges |
@@ -32,7 +42,7 @@ Match the user's intent to a command and run `ohmyrust` before editing Rust code
 - **Build Cache & `./target` Hygiene** ([`references/build-and-cache.md`](references/build-and-cache.md)): `kache` (shared content-addressed `RUSTC_WRAPPER`) OR `cargo-steward` (multi-worktree CoW warm starts) — never both; `cargo-gc` (subcommand wrapper for single-worktree `./target` compaction); `Swatinem/rust-cache@v2` (CI); `mold`/`lld` (fast linker).
 - **Fast Inner Loop & Testing** ([`references/fast-iteration.md`](references/fast-iteration.md)): `bacon` + `cargo-nextest` (default), `rustc_codegen_cranelift` (nightly dev codegen), `blaze` (ex-`ra-jit`, MIR incremental), `relax` (live JIT), `cargo-llvm-cov` (`--json` uncovered lines), `cargo-mutants`, `cargo-hakari`.
 - **Idiomatic Rust & Agent Guardrails** ([`references/idiomatic-and-lints.md`](references/idiomatic-and-lints.md), [`references/agent-pitfalls.md`](references/agent-pitfalls.md)): `BeautifulRust` (`max-fn-params-bools = 0`, no prod `.unwrap()`, `// SAFETY:`, `reason = "..."`), `await_holding_lock = "deny"`, `cargo-deny`, `cargo-audit`, `miri`.
-- **Crates, Blueprints & GPU GUI** ([`references/crate-stack.md`](references/crate-stack.md), [`references/project-templates.md`](references/project-templates.md)): Battle-tested defaults + `anomalyco/rune` (`rune-kit`) for headless-testable GPU GUIs (virtual clock, AccessKit tree, PNG snapshots; pin a specific `dev` git `rev`).
+- **Crates, Blueprints & GPU GUI** ([`references/crate-stack.md`](references/crate-stack.md), [`references/project-templates.md`](references/project-templates.md)): Battle-tested defaults + GPU GUIs: `anomalyco/rune` (`rune-kit`, headless PNG/AccessKit verification; pin a specific `dev` git `rev`), `gpui` + `gpui-component` (120 FPS Zed engine), `iced` (Elm architecture + `wgpu`), and `egui`/`eframe` (immediate-mode tools).
 
 ## Non-Negotiable Engineering Floor
 

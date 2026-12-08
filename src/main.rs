@@ -23,9 +23,12 @@ fn main() -> ExitCode {
         "audit" => ohmyrust::audit_cli::run_cli(&args[1..]),
         "waive" => ohmyrust::waive::run_cli(&args[1..]),
         "fix" => ohmyrust::fix::run_cli(&args[1..]),
+        "deps" => ohmyrust::deps::run_cli(&args[1..]),
+        "timings" => ohmyrust::timings::run_cli(&args[1..]),
         "port" => ohmyrust::port::run_cli(&args[1..]),
         "clean" => ohmyrust::clean::run_cli(&args[1..]),
         "gate" => ohmyrust::gate::run_cli(&args[1..]),
+        "mcp" => ohmyrust::mcp::run_cli(&args[1..]),
         other => {
             eprintln!("Unknown command '{other}'. Run 'ohmyrust --help'.");
             2

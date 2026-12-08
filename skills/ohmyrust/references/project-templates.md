@@ -69,3 +69,32 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "<pinned-dev-commi
 
 - Always pin a specific `rev` from `dev`.
 - Write headless tests that step the virtual clock, assert AccessKit element tree state, and snapshot PNGs.
+
+## 6. High-FPS Desktop App (`gpui` + `gpui-component`)
+
+```toml
+[dependencies]
+gpui = "0.2"
+gpui-component = "0.5"
+```
+
+- Structure state as `Entity<T>` and views implementing `Render`.
+- Use `gpui-component` for virtualized tables, dock layouts, command palettes, and themed desktop controls.
+
+## 7. Elm-Architecture Cross-Platform GUI (`iced`)
+
+```toml
+[dependencies]
+iced = "0.13"
+```
+
+- Keep state transitions pure in `update(&mut self, message: Message)` and rendering declarative in `view(&self) -> Element<'_, Message>`.
+
+## 8. Immediate-Mode Tooling GUI (`egui` / `eframe`)
+
+```toml
+[dependencies]
+eframe = "0.31"
+```
+
+- Ideal for internal dashboards, debuggers, and utilities; keep app state in a plain `struct` implementing `eframe::App`.

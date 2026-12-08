@@ -1,11 +1,26 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audit::{AuditOptions, run_audit};
 use crate::cli::{ApplyMode, OutputMode, OverwriteMode, StrictMode};
 use crate::fs_util::{resolve_cwd, run_command_with_timeout, tail_chars};
-use crate::init::{InitOptions, plan_init};
+use crate::init::{HooksMode, InitOptions, plan_init};
 use crate::json::JsonValue;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinGitMode {
+    Skip,
+    Pin,
+}
+
+#[derive(Debug, Clone)]
+pub struct FixOptions {
+    pub cwd: PathBuf,
+    pub apply: ApplyMode,
+    pub resolve_wrapper: Option<String>,
+    pub pin_git: PinGitMode,
+}
 
 #[derive(Debug, Clone)]
 pub struct FixStep {
@@ -25,7 +40,162 @@ pub struct FixReport {
 }
 
 pub fn run_fix(cwd_opt: Option<&Path>, apply: ApplyMode) -> FixReport {
-    let cwd = resolve_cwd(cwd_opt);
+    run_fix_with_options(&FixOptions {
+        cwd: resolve_cwd(cwd_opt),
+        apply,
+        resolve_wrapper: None,
+        pin_git: PinGitMode::Skip,
+    })
+}
+
+fn apply_wrapper_resolution(cwd: &Path, wrapper: &str, apply: ApplyMode) -> FixStep {
+    let valid = ["kache", "sccache", "cargo-steward"];
+    if !valid.contains(&wrapper) {
+        return FixStep {
+            name: "resolve_wrapper".to_owned(),
+            status: "fail".to_owned(),
+            detail: format!("Invalid wrapper '{wrapper}'. Valid: {}", valid.join(", ")),
+        };
+    }
+    let config_path = cwd.join(".cargo").join("config.toml");
+    let existing = fs::read_to_string(&config_path).unwrap_or_default();
+    let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
+    let mut replaced = false;
+    for line in &mut lines {
+        if line.trim_start().starts_with("rustc-wrapper") {
+            *line = format!("rustc-wrapper = \"{wrapper}\"");
+            replaced = true;
+        }
+    }
+    if !replaced {
+        if !lines.iter().any(|l| l.trim() == "[build]") {
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            lines.push("[build]".to_owned());
+        }
+        lines.push(format!("rustc-wrapper = \"{wrapper}\""));
+    }
+    let updated = format!("{}\n", lines.join("\n"));
+    if apply == ApplyMode::Apply {
+        if let Some(parent) = config_path.parent()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            return FixStep {
+                name: "resolve_wrapper".to_owned(),
+                status: "fail".to_owned(),
+                detail: e.to_string(),
+            };
+        }
+        if let Err(e) = fs::write(&config_path, updated) {
+            return FixStep {
+                name: "resolve_wrapper".to_owned(),
+                status: "fail".to_owned(),
+                detail: e.to_string(),
+            };
+        }
+        FixStep {
+            name: "resolve_wrapper".to_owned(),
+            status: "pass".to_owned(),
+            detail: format!("Set rustc-wrapper = \"{wrapper}\" in .cargo/config.toml."),
+        }
+    } else {
+        FixStep {
+            name: "resolve_wrapper".to_owned(),
+            status: "dry_run".to_owned(),
+            detail: format!("Would set rustc-wrapper = \"{wrapper}\" in .cargo/config.toml."),
+        }
+    }
+}
+
+fn extract_git_url(line: &str) -> Option<String> {
+    let pos = line.find("git")?;
+    let after = &line[pos + 3..];
+    let after_eq = after.trim_start().strip_prefix('=')?.trim_start();
+    let quote = after_eq.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    after_eq[1..].split(quote).next().map(str::to_owned)
+}
+
+fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
+    let cargo_path = cwd.join("Cargo.toml");
+    let Ok(content) = fs::read_to_string(&cargo_path) else {
+        return FixStep {
+            name: "pin_git".to_owned(),
+            status: "fail".to_owned(),
+            detail: "Failed to read Cargo.toml.".to_owned(),
+        };
+    };
+    let mut lines: Vec<String> = content.lines().map(str::to_owned).collect();
+    let mut pinned = 0_usize;
+
+    for line in &mut lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#')
+            || !trimmed.contains("git")
+            || trimmed.contains("rev")
+            || trimmed.contains("tag")
+        {
+            continue;
+        }
+        if let Some(url) = extract_git_url(trimmed)
+            && let Ok(res) = run_command_with_timeout(
+                "git",
+                &["ls-remote", &url, "HEAD"],
+                Some(cwd),
+                Duration::from_secs(15),
+            )
+            && res.exit_code == 0
+            && let Some(sha) = res.stdout.split_whitespace().next()
+            && sha.len() >= 7
+            && let Some(brace_end) = line.rfind('}')
+        {
+            let before = line[..brace_end].trim_end();
+            let sep = if before.ends_with(',') || before.ends_with('{') {
+                " "
+            } else {
+                ", "
+            };
+            *line = format!("{before}{sep}rev = \"{sha}\" }}");
+            pinned += 1;
+        }
+    }
+
+    if pinned == 0 {
+        return FixStep {
+            name: "pin_git".to_owned(),
+            status: "pass".to_owned(),
+            detail: "No unpinned git dependencies updated.".to_owned(),
+        };
+    }
+
+    if apply == ApplyMode::Apply {
+        if let Err(e) = fs::write(&cargo_path, format!("{}\n", lines.join("\n"))) {
+            return FixStep {
+                name: "pin_git".to_owned(),
+                status: "fail".to_owned(),
+                detail: e.to_string(),
+            };
+        }
+        FixStep {
+            name: "pin_git".to_owned(),
+            status: "pass".to_owned(),
+            detail: format!("Pinned {pinned} git dependency rev(s) in Cargo.toml."),
+        }
+    } else {
+        FixStep {
+            name: "pin_git".to_owned(),
+            status: "dry_run".to_owned(),
+            detail: format!("Would pin {pinned} git dependency rev(s) in Cargo.toml."),
+        }
+    }
+}
+
+pub fn run_fix_with_options(opts: &FixOptions) -> FixReport {
+    let cwd = resolve_cwd(Some(&opts.cwd));
+    let apply = opts.apply;
     if !cwd.join("Cargo.toml").exists() {
         return FixReport {
             status: "fail".to_owned(),
@@ -44,6 +214,14 @@ pub fn run_fix(cwd_opt: Option<&Path>, apply: ApplyMode) -> FixReport {
     let is_apply = apply == ApplyMode::Apply;
     let mut steps = Vec::new();
 
+    if let Some(wrapper) = &opts.resolve_wrapper {
+        steps.push(apply_wrapper_resolution(&cwd, wrapper, apply));
+    }
+
+    if opts.pin_git == PinGitMode::Pin {
+        steps.push(pin_git_dependencies(&cwd, apply));
+    }
+
     // 1. Ensure BeautifulRust configs via init.
     let init_report = plan_init(&InitOptions {
         cwd: cwd.clone(),
@@ -51,6 +229,7 @@ pub fn run_fix(cwd_opt: Option<&Path>, apply: ApplyMode) -> FixReport {
         overwrite: OverwriteMode::Preserve,
         linker: None,
         ci: None,
+        hooks: HooksMode::None,
     });
     let changed_count = init_report
         .actions
@@ -204,6 +383,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut cwd_arg: Option<PathBuf> = None;
     let mut apply = ApplyMode::DryRun;
     let mut mode = OutputMode::Human;
+    let mut resolve_wrapper: Option<String> = None;
+    let mut pin_git = PinGitMode::Skip;
 
     let mut idx = 0;
     while idx < args.len() {
@@ -214,6 +395,13 @@ pub fn run_cli(args: &[String]) -> i32 {
             apply = ApplyMode::DryRun;
         } else if arg == "--json" {
             mode = OutputMode::Json;
+        } else if arg == "--pin-git" {
+            pin_git = PinGitMode::Pin;
+        } else if arg == "--resolve-wrapper" && idx + 1 < args.len() {
+            resolve_wrapper = Some(args[idx + 1].to_owned());
+            idx += 1;
+        } else if let Some(val) = arg.strip_prefix("--resolve-wrapper=") {
+            resolve_wrapper = Some(val.to_owned());
         } else if arg == "--cwd" && idx + 1 < args.len() {
             cwd_arg = Some(PathBuf::from(&args[idx + 1]));
             idx += 1;
@@ -223,7 +411,12 @@ pub fn run_cli(args: &[String]) -> i32 {
         idx += 1;
     }
 
-    let report = run_fix(cwd_arg.as_deref(), apply);
+    let report = run_fix_with_options(&FixOptions {
+        cwd: resolve_cwd(cwd_arg.as_deref()),
+        apply,
+        resolve_wrapper,
+        pin_git,
+    });
     match mode {
         OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),
         OutputMode::Human => {
