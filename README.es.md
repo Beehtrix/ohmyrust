@@ -14,7 +14,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="Cero dependencias">
   <img src="https://img.shields.io/badge/pure-Rust-d9532f" alt="Rust puro">
-  <img src="https://img.shields.io/badge/audit%20rules-18-161614" alt="18 reglas de auditoría">
+  <img src="https://img.shields.io/badge/audit%20rules-24-161614" alt="24 reglas de auditoría">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 guías">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6 agentes soportados">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="Licencia MIT"></a>
@@ -54,7 +54,7 @@ Cada subcomando soporta `--json` y devuelve `0` (limpio) o `2` (problema bloquea
 - `ohmyrust new <cli|lib|service|workspace|rune-gui|gpui|iced|egui> <name>` — Crear un proyecto Rust limpio con `BeautifulRust`.
 - `ohmyrust doctor` — Auditar toolchain, conflictos de `RUSTC_WRAPPER`, edición y configuración.
 - `ohmyrust init --apply [--linker mold] [--ci github] [--hooks]` — Configurar `clippy.toml`, `[lints]`, `deny.toml`, `justfile`, CI y hook de git.
-- `ohmyrust audit [--strict] [--format sarif|github]` — Escaneo estático de 18 reglas sin compilar (`0–100`).
+- `ohmyrust audit [--strict] [--format sarif|github]` — Escaneo estático de 24 reglas sin compilar (`0–100`).
 - `ohmyrust waive <RULE_ID> --reason "..."` — Registrar una exención justificada en `.ohmyrust/project.json`.
 - `ohmyrust fix --apply [--resolve-wrapper kache] [--pin-git]` — Aplicar configs, `rustfmt`, `clippy --fix`, resolución de wrapper y pin git.
 - `ohmyrust gate [--strict] [--fail-fast] [--skip deny,machete]` — Ejecutar la puerta de verificación completa.

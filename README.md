@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="Zero dependencies">
   <img src="https://img.shields.io/badge/pure-Rust-d9532f" alt="Pure Rust">
-  <img src="https://img.shields.io/badge/audit%20rules-18-161614" alt="18 audit rules">
+  <img src="https://img.shields.io/badge/audit%20rules-24-161614" alt="24 audit rules">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 reference guides">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6 coding agents">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MIT license"></a>
@@ -112,7 +112,7 @@ Every subcommand in `ohmyrust` supports `--json` and returns exit `0` (clean) or
 ohmyrust new cli my-app --cwd /path/to/parent --json
 ```
 
-Scaffolds `cli`, `lib`, `service`, `workspace`, or `rune-gui` with `Cargo.toml`, `src/`, `clippy.toml`, `deny.toml`, `justfile`, and `.ohmyrust/project.json`.
+Scaffolds `cli`, `lib`, `service`, `workspace`, `rune-gui`, `gpui`, `iced`, or `egui` with `Cargo.toml`, `src/`, `clippy.toml`, `deny.toml`, `justfile`, and `.ohmyrust/project.json`.
 
 ### 2. `doctor` — Audit Toolchain &amp; Conflicts
 
@@ -120,7 +120,7 @@ Scaffolds `cli`, `lib`, `service`, `workspace`, or `rune-gui` with `Cargo.toml`,
 ohmyrust doctor --json --cwd /path/to/rust-project
 ```
 
-Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `rust-analyzer`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`), `RUSTC_WRAPPER` conflicts, edition, and project config files.
+Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `cargo-miri`, `cargo-anneal`, `rust-analyzer`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`), `RUSTC_WRAPPER` conflicts, edition, and project config files.
 
 ### 3. `init` — Scaffold Lints, `deny.toml`, `justfile`, CI &amp; Linker
 
@@ -131,7 +131,7 @@ ohmyrust init --cwd /path/to/rust-project --apply --linker mold --ci github
 
 Idempotently adds [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.toml`](skills/ohmyrust/assets/deny.toml), [`justfile`](skills/ohmyrust/assets/justfile), `[lints]` / `[workspace.lints]` ([`lints.toml`](skills/ohmyrust/assets/lints.toml)) into `Cargo.toml`, optional `.github/workflows/ci.yml` ([`ci.yml`](skills/ohmyrust/assets/ci.yml)), optional `.cargo/config.toml` (`mold` or `lld`), and `.ohmyrust/project.json`.
 
-### 4. `audit`, `waive` &amp; `fix` — Zero-Compile 18-Rule Static Scan &amp; Auto-Fix
+### 4. `audit`, `waive` &amp; `fix` — Zero-Compile 24-Rule Static Scan &amp; Auto-Fix
 
 ```bash
 ohmyrust audit --cwd /path/to/rust-project --exclude generated --json
@@ -143,7 +143,7 @@ ohmyrust waive PRINTLN_IN_LIB --reason "CLI-facing library helper" --file src/li
 ohmyrust fix --cwd /path/to/rust-project --apply --resolve-wrapper kache --pin-git
 ```
 
-Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, `BLOCKING_IN_ASYNC_FILE`, `SILENT_ERROR_DROP`, `CLONE_DENSITY`, `UNPINNED_GIT_DEP`, `TOKIO_FULL_IN_LIB`, `MUTEX_ACROSS_AWAIT`, `WILDCARD_DEP_VERSION`, `PRINTLN_IN_LIB`, `LARGE_FILE_LOC`, `TRANSMUTE_USAGE`, and `HARDCODED_SECRET` (exempting `#[cfg(test)]` and `tests/`, with waiver support in `.ohmyrust/project.json`), returning a `0–100` score.
+Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, `BLOCKING_IN_ASYNC_FILE`, `SILENT_ERROR_DROP`, `CLONE_DENSITY`, `UNPINNED_GIT_DEP`, `TOKIO_FULL_IN_LIB`, `MUTEX_ACROSS_AWAIT`, `WILDCARD_DEP_VERSION`, `PRINTLN_IN_LIB`, `LARGE_FILE_LOC`, `TRANSMUTE_USAGE`, `HARDCODED_SECRET`, `UNBOUNDED_CHANNEL`, `OPENSSL_SYS_DEP`, `BROAD_ALLOW_SUPPRESSION`, `TRIVIAL_WAIVER_REASON`, `WEAK_SAFETY_COMMENT`, and `OVERFLOW_CHECKS_DISABLED` (exempting `#[cfg(test)]` and `tests/`, with waiver support in `.ohmyrust/project.json`), returning a `0–100` score.
 
 ### 5. `port` — Analyze Non-Rust Repos for Migration
 
@@ -161,14 +161,16 @@ ohmyrust clean --cwd /path/to/rust-project --apply --min-mb 500 --json
 
 Measures `./target` disk size and compacts stale build artifacts via `cargo-gc` or `cargo-steward`.
 
-### 7. `gate` — Run the Verification Gate
+### 7. `gate` &amp; `inspect` — Run the Verification Gate &amp; TCB Receipt
 
 ```bash
-ohmyrust gate --cwd /path/to/rust-project --strict --fail-fast --json
-ohmyrust gate --skip deny,machete
+ohmyrust gate --cwd /path/to/rust-project --strict --fail-fast --receipt --json
+ohmyrust gate --skip deny,machete --verify-unsafe
+ohmyrust inspect .ohmyrust/receipt.json --json
+ohmyrust inspect --diff base-receipt.json head-receipt.json --json
 ```
 
-Runs `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete` (with `--timeout` and `--fail-fast` protection)—reporting `pass`, `fail`, or `degraded` per gate.
+Runs `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, `cargo machete`, and optional `--verify-unsafe` (`cargo anneal verify` / `cargo miri test`)—reporting `pass`, `fail`, or `degraded` per gate, emitting a taint-tracked verification receipt (`.ohmyrust/receipt.json`), and honoring `fmt_args`, `clippy_args`, and `test_args` overrides in `.ohmyrust/project.json`.
 
 ---
 

@@ -14,7 +14,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="零依赖">
   <img src="https://img.shields.io/badge/pure-Rust-d9532f" alt="纯 Rust">
-  <img src="https://img.shields.io/badge/audit%20rules-18-161614" alt="18 条审计规则">
+  <img src="https://img.shields.io/badge/audit%20rules-24-161614" alt="24 条审计规则">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 份参考指南">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="支持 6 种代理">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MIT 协议"></a>
@@ -54,7 +54,7 @@ ohmyrust install --mcp
 - `ohmyrust new <cli|lib|service|workspace|rune-gui|gpui|iced|egui> <name>` — 创建带 `BeautifulRust` 规则的新项目。
 - `ohmyrust doctor` — 检查工具链、`RUSTC_WRAPPER` 冲突、edition 与项目配置。
 - `ohmyrust init --apply [--linker mold] [--ci github] [--hooks]` — 初始化 `clippy.toml`、`[lints]`、`deny.toml`、`justfile`、CI 与 Git 钩子。
-- `ohmyrust audit [--strict] [--format sarif|github]` — 零编译 18 条静态规则扫描（`0–100` 分）。
+- `ohmyrust audit [--strict] [--format sarif|github]` — 零编译 24 条静态规则扫描（`0–100` 分）。
 - `ohmyrust waive <RULE_ID> --reason "..."` — 在 `.ohmyrust/project.json` 中记录带理由的豁免。
 - `ohmyrust fix --apply [--resolve-wrapper kache] [--pin-git]` — 自动应用配置、`rustfmt`、`clippy --fix`、包装器修复与 Git 锁定。
 - `ohmyrust gate [--strict] [--fail-fast] [--skip deny,machete]` — 运行完整验证门禁。

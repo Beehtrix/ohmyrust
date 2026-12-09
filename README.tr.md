@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="Sıfır bağımlılık">
   <img src="https://img.shields.io/badge/pure-Rust-d9532f" alt="Saf Rust">
-  <img src="https://img.shields.io/badge/audit%20rules-18-161614" alt="18 denetim kuralı">
+  <img src="https://img.shields.io/badge/audit%20rules-24-161614" alt="24 denetim kuralı">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 referans rehberi">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6 ajan desteği">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MIT lisansı"></a>
@@ -131,7 +131,7 @@ ohmyrust init --cwd /path/to/rust-project --apply --linker mold --ci github
 
 [`clippy.toml`](skills/ohmyrust/assets/clippy.toml), [`deny.toml`](skills/ohmyrust/assets/deny.toml), [`justfile`](skills/ohmyrust/assets/justfile), `Cargo.toml` içine `[lints]` / `[workspace.lints]` ([`lints.toml`](skills/ohmyrust/assets/lints.toml)), isteğe bağlı `.github/workflows/ci.yml` ([`ci.yml`](skills/ohmyrust/assets/ci.yml)), `.cargo/config.toml` (`mold` veya `lld`) ve `.ohmyrust/project.json` ekler.
 
-### 4. `audit`, `waive` ve `fix` — Sıfır Derlemeli 18 Kurallı Statik Tarama ve Otomatik Düzeltme
+### 4. `audit`, `waive` ve `fix` — Sıfır Derlemeli 24 Kurallı Statik Tarama ve Otomatik Düzeltme
 
 ```bash
 ohmyrust audit --cwd /path/to/rust-project --exclude generated --json
@@ -161,11 +161,13 @@ ohmyrust clean --cwd /path/to/rust-project --apply --min-mb 500 --json
 
 `./target` disk kullanımını ölçer ve `cargo-gc` veya `cargo-steward` ile eski derleme çıktılarını temizler.
 
-### 7. `gate` — Doğrulama Kapısını Çalıştır
+### 7. `gate` ve `inspect` — Doğrulama Kapısı ve TCB Makbuzu
 
 ```bash
-ohmyrust gate --cwd /path/to/rust-project --strict --fail-fast --json
-ohmyrust gate --skip deny,machete
+ohmyrust gate --cwd /path/to/rust-project --strict --fail-fast --receipt --json
+ohmyrust gate --skip deny,machete --verify-unsafe
+ohmyrust inspect .ohmyrust/receipt.json --json
+ohmyrust inspect --diff base-receipt.json head-receipt.json --json
 ```
 
 `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (veya `cargo test`), `cargo deny check` ve `cargo machete` adımlarını çalıştırır; her adım için `pass`, `fail` veya `degraded` raporlar.

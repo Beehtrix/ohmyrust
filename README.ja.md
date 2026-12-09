@@ -14,7 +14,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="ゼロ依存">
   <img src="https://img.shields.io/badge/pure-Rust-d9532f" alt="Pure Rust">
-  <img src="https://img.shields.io/badge/audit%20rules-18-161614" alt="18監査ルール">
+  <img src="https://img.shields.io/badge/audit%20rules-24-161614" alt="24監査ルール">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7ガイド">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6エージェント対応">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MITライセンス"></a>
@@ -54,7 +54,7 @@ ohmyrust install --mcp
 - `ohmyrust new <cli|lib|service|workspace|rune-gui|gpui|iced|egui> <name>` — `BeautifulRust` リント付きの新規プロジェクトを作成。
 - `ohmyrust doctor` — ツールチェーン、`RUSTC_WRAPPER` 競合、エディション、設定を診断。
 - `ohmyrust init --apply [--linker mold] [--ci github] [--hooks]` — `clippy.toml`、`[lints]`、`deny.toml`、`justfile`、CI、Gitフックを導入。
-- `ohmyrust audit [--strict] [--format sarif|github]` — コンパイル不要の18ルール静的解析（`0–100` スコア）。
+- `ohmyrust audit [--strict] [--format sarif|github]` — コンパイル不要の24ルール静的解析（`0–100` スコア）。
 - `ohmyrust waive <RULE_ID> --reason "..."` — `.ohmyrust/project.json` に理由付き例外を記録。
 - `ohmyrust fix --apply [--resolve-wrapper kache] [--pin-git]` — 設定、`rustfmt`、`clippy --fix`、ラッパー解決、Git依存固定を自動適用。
 - `ohmyrust gate [--strict] [--fail-fast] [--skip deny,machete]` — 統合検証ゲートを実行。

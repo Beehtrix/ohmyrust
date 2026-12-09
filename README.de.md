@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/deps-0-161614" alt="Keine Abhängigkeiten">
   <img src="https://img.shields.io/badge/pure-Rust-d9532f" alt="Reines Rust">
-  <img src="https://img.shields.io/badge/audit%20rules-18-161614" alt="18 Audit-Regeln">
+  <img src="https://img.shields.io/badge/audit%20rules-24-161614" alt="24 Audit-Regeln">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 Referenz-Guides">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6 Agents unterstützt">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MIT-Lizenz"></a>
@@ -56,7 +56,7 @@ Jeder Unterbefehl unterstützt `--json` und gibt Exit `0` (sauber) oder `2` (blo
 - `ohmyrust new <cli|lib|service|workspace|rune-gui|gpui|iced|egui> <name>` — Neues Rust-Projekt mit `BeautifulRust`-Lints erstellen.
 - `ohmyrust doctor` — Toolchain, `RUSTC_WRAPPER`-Konflikte, Edition und Projektkonfiguration prüfen.
 - `ohmyrust init --apply [--linker mold] [--ci github] [--hooks]` — `clippy.toml`, `[lints]`, `deny.toml`, `justfile`, CI und Git-Hook einrichten.
-- `ohmyrust audit [--strict] [--format sarif|github]` — 18-Regel-Statikanalyse ohne Kompilierung (`0–100` Score).
+- `ohmyrust audit [--strict] [--format sarif|github]` — 24-Regel-Statikanalyse ohne Kompilierung (`0–100` Score).
 - `ohmyrust waive <RULE_ID> --reason "..."` — Begründete Ausnahme in `.ohmyrust/project.json` speichern.
 - `ohmyrust fix --apply [--resolve-wrapper kache] [--pin-git]` — Configs, `rustfmt`, `clippy --fix`, Wrapper-Auflösung und Git-Pinning anwenden.
 - `ohmyrust gate [--strict] [--fail-fast] [--skip deny,machete]` — Vollständiges Verifikations-Gate (`audit`, `fmt`, `clippy`, `nextest`/`test`, `deny`, `machete`).
