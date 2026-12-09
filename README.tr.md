@@ -217,3 +217,16 @@ ohmyrust/
 ```bash
 cargo test
 ```
+
+
+---
+
+## Yıldız Geçmişi
+
+<a href="https://www.star-history.com/#agnogad/ohmyrust&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=agnogad/ohmyrust&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=agnogad/ohmyrust&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=agnogad/ohmyrust&type=Date" />
+  </picture>
+</a>
