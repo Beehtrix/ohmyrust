@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::assets::{CI_YML, CLIPPY_TOML, DENY_TOML, JUSTFILE, LINTS_TOML};
-use crate::cli::{ApplyMode, OutputMode, OverwriteMode};
+use crate::cli::{ApplyMode, ArgCursor, OutputMode, OverwriteMode};
 use crate::fs_util::{has_gitignore_entry, iso8601_now, resolve_cwd};
 use crate::json::JsonValue;
 
@@ -207,15 +207,14 @@ pub fn plan_init(opts: &InitOptions) -> InitReport {
                 content: None,
             });
         } else {
-            let ld_flag = if linker == "mold" {
-                "-fuse-ld=mold"
-            } else {
-                "-fuse-ld=lld"
-            };
             let triple = host_target_triple();
-            let content = format!(
-                "[target.{triple}]\nlinker = \"clang\"\nrustflags = [\"-C\", \"link-arg={ld_flag}\"]\n"
-            );
+            let content = if linker == "mold" {
+                "[target.'cfg(target_os = \"linux\")']\nlinker = \"clang\"\nrustflags = [\"-C\", \"link-arg=-fuse-ld=mold\"]\n".to_owned()
+            } else {
+                format!(
+                    "[target.{triple}]\nlinker = \"clang\"\nrustflags = [\"-C\", \"link-arg=-fuse-ld=lld\"]\n"
+                )
+            };
             actions.push(InitAction {
                 action_type: if exists { "overwrite" } else { "create" }.to_owned(),
                 path: cargo_config_path,
@@ -466,9 +465,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut ci: Option<String> = None;
     let mut hooks = HooksMode::None;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--apply" {
             apply = ApplyMode::Apply;
         } else if arg == "--dry-run" {
@@ -479,23 +477,13 @@ pub fn run_cli(args: &[String]) -> i32 {
             hooks = HooksMode::InstallPreCommit;
         } else if arg == "--json" {
             mode = OutputMode::Json;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd = resolve_cwd(Some(Path::new(&args[idx + 1])));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd = resolve_cwd(Some(Path::new(val)));
-        } else if arg == "--linker" && idx + 1 < args.len() {
-            linker = Some(args[idx + 1].to_owned());
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--linker=") {
+        } else if let Some(val) = cur.match_value(arg, "--linker") {
             linker = Some(val.to_owned());
-        } else if arg == "--ci" && idx + 1 < args.len() {
-            ci = Some(args[idx + 1].to_owned());
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--ci=") {
+        } else if let Some(val) = cur.match_value(arg, "--ci") {
             ci = Some(val.to_owned());
         }
-        idx += 1;
     }
 
     let report = plan_init(&InitOptions {

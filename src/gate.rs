@@ -232,8 +232,11 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
     }
 
     let has_failed = |gates: &[GateStep]| gates.iter().any(|g| g.status == GateStatus::Fail);
+    let should_run = |name: &str, gates: &[GateStep]| {
+        !is_skipped(name) && (!opts.fail_fast || !has_failed(gates))
+    };
 
-    if !is_skipped("fmt") && !(opts.fail_fast && has_failed(&gates)) {
+    if should_run("fmt", &gates) {
         let default_fmt = ["fmt", "--check"];
         let fmt_refs: Vec<&str> = match &overrides.fmt_args {
             Some(v) => v.iter().map(String::as_str).collect(),
@@ -248,7 +251,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         ));
     }
 
-    if !is_skipped("clippy") && !(opts.fail_fast && has_failed(&gates)) {
+    if should_run("clippy", &gates) {
         let default_clippy = [
             "clippy",
             "--all-targets",
@@ -276,7 +279,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         .any(|l| l.trim_start().starts_with("[workspace]") || l.trim_start().starts_with("[lib]"))
         || cwd.join("src").join("lib.rs").exists();
 
-    if !is_skipped("test") && !(opts.fail_fast && has_failed(&gates)) {
+    if should_run("test", &gates) {
         if let Some(ref custom_test) = overrides.test_args {
             let refs: Vec<&str> = custom_test.iter().map(String::as_str).collect();
             gates.push(run_check("test", "cargo", &refs, &cwd, opts.timeout_secs));
@@ -361,24 +364,46 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
                 &cwd,
                 opts.timeout_secs,
             );
-            if step.status == GateStatus::Pass {
-                unsafe_verification = "verified (anneal)".to_owned();
+            unsafe_verification = if step.status == GateStatus::Pass {
+                "verified (anneal)".to_owned()
             } else {
-                unsafe_verification = "failed (anneal)".to_owned();
-            }
+                "failed (anneal)".to_owned()
+            };
+            gates.push(step);
+        } else if probe_command("cargo", &["kani", "--version"]).is_some() {
+            let step = run_check("kani", "cargo", &["kani"], &cwd, opts.timeout_secs);
+            unsafe_verification = if step.status == GateStatus::Pass {
+                "verified (kani)".to_owned()
+            } else {
+                "failed (kani)".to_owned()
+            };
+            gates.push(step);
+        } else if probe_command("cargo", &["careful", "--version"]).is_some() {
+            let step = run_check(
+                "careful",
+                "cargo",
+                &["careful", "test"],
+                &cwd,
+                opts.timeout_secs,
+            );
+            unsafe_verification = if step.status == GateStatus::Pass {
+                "verified (careful)".to_owned()
+            } else {
+                "failed (careful)".to_owned()
+            };
             gates.push(step);
         } else if probe_command("cargo", &["miri", "--version"]).is_some() {
             let step = run_check("miri", "cargo", &["miri", "test"], &cwd, opts.timeout_secs);
-            if step.status == GateStatus::Pass {
-                unsafe_verification = "verified (miri)".to_owned();
+            unsafe_verification = if step.status == GateStatus::Pass {
+                "verified (miri)".to_owned()
             } else {
-                unsafe_verification = "failed (miri)".to_owned();
-            }
+                "failed (miri)".to_owned()
+            };
             gates.push(step);
         } else {
             gates.push(degraded_step(
                 "unsafe_verify",
-                "neither cargo-anneal nor cargo-miri is installed",
+                "neither cargo-anneal, cargo-kani, cargo-careful, nor cargo-miri is installed",
             ));
         }
     }
@@ -397,7 +422,20 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         } else {
             std::borrow::Cow::Owned(cwd.join(rpath))
         };
-        let _ = write_receipt_file(&cwd, &resolved, &receipt);
+        if let Err(err) = write_receipt_file(&cwd, &resolved, &receipt) {
+            gates.push(GateStep {
+                name: "receipt".to_owned(),
+                command: None,
+                status: GateStatus::Fail,
+                exit_code: Some(2),
+                timed_out: Some(false),
+                duration_ms: Some(0),
+                reason: None,
+                errors: None,
+                warnings: None,
+                output: Some(err),
+            });
+        }
     }
 
     let failed = has_failed(&gates);

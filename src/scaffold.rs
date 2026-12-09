@@ -210,7 +210,7 @@ fn build_files(kind: &str, name: &str) -> BTreeMap<String, String> {
                      use gpui::{{\n    App, AppContext, Application, Context, IntoElement, ParentElement, Render, Styled, Window,\n    WindowOptions, div,\n}};\n\n\
                      struct RootView;\n\n\
                      impl Render for RootView {{\n    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {{\n        div().size_full().child(\"{crate_name} — GPUI\")\n    }}\n}}\n\n\
-                     fn main() {{\n    Application::new().run(|cx: &mut App| {{\n        let _ = cx.open_window(WindowOptions::default(), |_window, cx| cx.new(|_| RootView));\n    }});\n}}\n"
+                     fn main() {{\n    Application::new().run(|cx: &mut App| {{\n        if let Err(err) =\n            cx.open_window(WindowOptions::default(), |_window, cx| cx.new(|_| RootView))\n        {{\n            eprintln!(\"Failed to open GPUI window: {{err}}\");\n        }}\n    }});\n}}\n"
                 ),
             );
         }
@@ -461,7 +461,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         && let Some(proj_path) = &report.path
     {
         let init_rep = plan_init(&InitOptions {
-            cwd: proj_path.to_path_buf(),
+            cwd: proj_path.as_path().to_owned(),
             apply,
             overwrite: OverwriteMode::Preserve,
             linker,

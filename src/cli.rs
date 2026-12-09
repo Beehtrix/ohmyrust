@@ -23,10 +23,6 @@ pub enum OverwriteMode {
     Force,
 }
 
-pub fn split_flag_value<'a>(arg: &'a str, prefix: &str) -> Option<&'a str> {
-    arg.strip_prefix(prefix)
-}
-
 /// Zero-dependency CLI argument cursor supporting `--flag val` and `--flag=val`.
 #[derive(Debug)]
 pub struct ArgCursor<'a> {

@@ -20,7 +20,7 @@ use ohmyrust::waive::add_waiver;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[allow(clippy::expect_used, reason = "integration test temp_dir helper")]
+#[expect(clippy::expect_used, reason = "integration test temp_dir helper")]
 fn temp_dir(prefix: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -438,7 +438,7 @@ fn gate_fails_without_cargo_toml_and_passes_on_real_zero_dep_binary() {
     .expect("write main.rs");
 
     let pass_report = run_gate(&GateOptions {
-        cwd: proj.clone(),
+        cwd: proj,
         strict: StrictMode::Normal,
         timeout_secs: 60,
         skip: vec!["machete".to_owned()],
@@ -1137,4 +1137,98 @@ fn anneal_inspired_anti_cheat_and_receipt_work() {
         clippy_step.command.as_deref(),
         Some("cargo clippy --no-default-features")
     );
+
+    // 1) TODO placeholder and empty // SAFETY: are flagged.
+    fs::write(
+        tmp.0.join("src/main.rs"),
+        "#[allow(dead_code, reason = \"TODO: document reason\")]\n\
+         fn helper() {}\n\
+         fn main() {\n\
+             // SAFETY:\n\
+             unsafe { let _z = 1_i32; }\n\
+         }\n",
+    )
+    .expect("write main.rs");
+    let anti_bypass = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    let bypass_rules: Vec<&str> = anti_bypass
+        .findings
+        .iter()
+        .map(|f| f.rule.as_str())
+        .collect();
+    assert!(
+        bypass_rules.contains(&"TRIVIAL_WAIVER_REASON"),
+        "{bypass_rules:?}"
+    );
+    assert!(
+        bypass_rules.contains(&"WEAK_SAFETY_COMMENT"),
+        "{bypass_rules:?}"
+    );
+
+    // 2) diff_receipts_json validates schema and catches failed/skipped regressions even if base is tainted.
+    assert!(ohmyrust::receipt::diff_receipts_json("{}", "{}").is_err());
+    let mut reg_head = receipt.clone();
+    reg_head.skipped_steps.push("clippy".to_owned());
+    let reg_diff =
+        ohmyrust::receipt::diff_receipts_json(&base_json, &reg_head.to_json().to_pretty_string())
+            .expect("diff");
+    assert_eq!(
+        reg_diff.as_object().and_then(|o| o.get("regressed")),
+        Some(&ohmyrust::json::JsonValue::Bool(true))
+    );
+
+    // 3) Cargo.toml inline # comments and [dependencies.foo] subtables are handled accurately.
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"anneal-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\n\
+         rustls = \"0.23\" # replaces openssl-sys\n\n\
+         [dependencies.foo]\n\
+         git = \"https://example.com/foo\"\n\
+         rev = \"abcdef1\"\n",
+    )
+    .expect("write Cargo.toml");
+    let cargo_audit = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: vec!["OPENSSL_SYS_DEP".to_owned(), "UNPINNED_GIT_DEP".to_owned()],
+        changed_only: false,
+    });
+    assert_eq!(cargo_audit.findings.len(), 0, "{:?}", cargo_audit.findings);
+
+    // 4) MCP missing method returns -32600 and ohmyrust_inspect works over JSON-RPC.
+    let missing_method = ohmyrust::mcp::handle_mcp_request(r#"{"jsonrpc":"2.0","id":10}"#)
+        .expect("invalid request response");
+    assert!(missing_method.contains("-32600"), "{missing_method}");
+
+    let inspect_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"ohmyrust_inspect","arguments":{{"cwd":"{}"}}}}}}"#,
+        tmp.0.display()
+    );
+    let inspect_res = ohmyrust::mcp::handle_mcp_request(&inspect_req).expect("inspect response");
+    assert!(inspect_res.contains("taint_reasons"), "{inspect_res}");
+
+    // 5) Binary CLI `inspect` and `inspect --diff` exit codes.
+    let inspect_bin = Command::new(ohmyrust_bin())
+        .args(["inspect", "--json"])
+        .arg(tmp.0.join(".ohmyrust/receipt.json"))
+        .output()
+        .expect("run ohmyrust inspect");
+    assert!(inspect_bin.status.success());
+
+    let head_path = tmp.0.join(".ohmyrust/head.json");
+    fs::write(&head_path, reg_head.to_json().to_pretty_string()).expect("write head receipt");
+    let diff_bin = Command::new(ohmyrust_bin())
+        .args(["inspect", "--diff"])
+        .arg(tmp.0.join(".ohmyrust/receipt.json"))
+        .arg(&head_path)
+        .output()
+        .expect("run ohmyrust inspect --diff");
+    assert_eq!(diff_bin.status.code(), Some(2));
 }

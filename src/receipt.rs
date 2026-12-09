@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::audit_cargo::load_waivers;
 use crate::audit_strip::{contains_word, strip_comments_and_strings};
 use crate::fs_util::{
-    ensure_gitignore_entry, iso8601_now, probe_command, run_command_with_timeout,
+    atomic_write, ensure_gitignore_entry, iso8601_now, probe_command, run_command_with_timeout,
 };
 use crate::gate::GateStep;
 use crate::json::{JsonValue, parse_json};
@@ -13,6 +13,8 @@ use crate::json::{JsonValue, parse_json};
 #[derive(Debug, Clone, Default)]
 pub struct CodeMetrics {
     pub unsafe_blocks_count: usize,
+    pub unsafe_fn_count: usize,
+    pub unsafe_impl_count: usize,
     pub unsafe_contract_tags_count: usize,
     pub allow_attributes_count: usize,
     pub ffi_extern_count: usize,
@@ -35,6 +37,8 @@ pub struct VerificationReceipt {
     pub waived_count: usize,
     pub allow_attributes_count: usize,
     pub unsafe_blocks_count: usize,
+    pub unsafe_fn_count: usize,
+    pub unsafe_impl_count: usize,
     pub unsafe_contract_tags_count: usize,
     pub ffi_extern_count: usize,
     pub inline_asm_count: usize,
@@ -75,10 +79,21 @@ fn collect_rs_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         let path = entry.path();
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.starts_with('.') || name_str == "target" {
+        if name_str.starts_with('.')
+            || matches!(
+                name_str.as_ref(),
+                "target" | "tests" | "benches" | "examples"
+            )
+        {
             continue;
         }
-        if path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_rs_files_recursive(&path, out);
         } else if name_str.ends_with(".rs") {
             out.push(path);
@@ -86,7 +101,7 @@ fn collect_rs_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Scans `.rs` files in `cwd` for `unsafe` density, literate contract tags, and `allow` suppressions.
+/// Scans production `.rs` files in `cwd` for `unsafe` density, literate contract tags, and `allow` suppressions.
 pub fn collect_code_metrics(cwd: &Path) -> CodeMetrics {
     let mut files = Vec::new();
     collect_rs_files_recursive(cwd, &mut files);
@@ -98,13 +113,55 @@ pub fn collect_code_metrics(cwd: &Path) -> CodeMetrics {
         };
         let lines: Vec<&str> = content.lines().collect();
         let stripped = strip_comments_and_strings(&lines);
+        let mut cfg_test_pending = false;
+        let mut cfg_test_active = false;
+        let mut cfg_test_depth = 0_i32;
+
         for (idx, raw) in lines.iter().enumerate() {
             let trimmed = raw.trim();
             let code = &stripped[idx];
-            if contains_word(code, "unsafe") {
-                metrics.unsafe_blocks_count += 1;
+            let code_trimmed = code.trim();
+            if code_trimmed.starts_with("#[cfg(test)]")
+                || code_trimmed.starts_with("#[cfg(all(test")
+            {
+                cfg_test_pending = true;
             }
-            if contains_word(code, "extern") && (code.contains('"') || raw.contains("extern \"")) {
+            let in_test = cfg_test_pending || cfg_test_active;
+            if in_test {
+                for ch in code.chars() {
+                    if ch == '{' {
+                        cfg_test_depth += 1;
+                        cfg_test_active = true;
+                        cfg_test_pending = false;
+                    } else if ch == '}' {
+                        cfg_test_depth -= 1;
+                    }
+                }
+                if cfg_test_pending && code_trimmed.ends_with(';') {
+                    cfg_test_pending = false;
+                }
+                if cfg_test_active && cfg_test_depth <= 0 {
+                    cfg_test_active = false;
+                    cfg_test_depth = 0;
+                }
+                continue;
+            }
+
+            if contains_word(code, "unsafe")
+                && !code.contains("r#unsafe")
+                && !trimmed.starts_with("#[unsafe")
+            {
+                metrics.unsafe_blocks_count += 1;
+                if contains_word(code, "fn") {
+                    metrics.unsafe_fn_count += 1;
+                } else if contains_word(code, "impl") {
+                    metrics.unsafe_impl_count += 1;
+                }
+            }
+            if contains_word(code, "extern")
+                && !contains_word(code, "crate")
+                && (raw.contains("extern \"") || raw.contains("extern '"))
+            {
                 metrics.ffi_extern_count += 1;
             }
             if code.contains("asm!(")
@@ -116,9 +173,10 @@ pub fn collect_code_metrics(cwd: &Path) -> CodeMetrics {
             if trimmed.starts_with("#[allow(") || trimmed.starts_with("#![allow(") {
                 metrics.allow_attributes_count += 1;
             }
-            if trimmed.contains("PRE:")
-                || trimmed.contains("POST:")
-                || trimmed.contains("INVARIANT:")
+            if (trimmed.starts_with("//") || trimmed.starts_with('*'))
+                && (trimmed.contains("PRE:")
+                    || trimmed.contains("POST:")
+                    || trimmed.contains("INVARIANT:"))
             {
                 metrics.unsafe_contract_tags_count += 1;
             }
@@ -209,6 +267,8 @@ pub fn build_receipt(
         waived_count,
         allow_attributes_count: metrics.allow_attributes_count,
         unsafe_blocks_count: metrics.unsafe_blocks_count,
+        unsafe_fn_count: metrics.unsafe_fn_count,
+        unsafe_impl_count: metrics.unsafe_impl_count,
         unsafe_contract_tags_count: metrics.unsafe_contract_tags_count,
         ffi_extern_count: metrics.ffi_extern_count,
         inline_asm_count: metrics.inline_asm_count,
@@ -239,6 +299,14 @@ impl VerificationReceipt {
             (
                 "unsafe_blocks_count",
                 JsonValue::Integer(i64::try_from(self.unsafe_blocks_count).unwrap_or(0)),
+            ),
+            (
+                "unsafe_fn_count",
+                JsonValue::Integer(i64::try_from(self.unsafe_fn_count).unwrap_or(0)),
+            ),
+            (
+                "unsafe_impl_count",
+                JsonValue::Integer(i64::try_from(self.unsafe_impl_count).unwrap_or(0)),
             ),
             (
                 "unsafe_contract_tags_count",
@@ -279,6 +347,29 @@ pub fn diff_receipts_json(base_raw: &str, head_raw: &str) -> Result<JsonValue, S
     let base = parse_json(base_raw).map_err(|e| format!("Invalid base receipt JSON: {e}"))?;
     let head = parse_json(head_raw).map_err(|e| format!("Invalid head receipt JSON: {e}"))?;
 
+    let validate = |v: &JsonValue, label: &str| -> Result<(), String> {
+        let obj = v
+            .as_object()
+            .ok_or_else(|| format!("Invalid {label} receipt: expected JSON object"))?;
+        if !matches!(obj.get("tainted"), Some(JsonValue::Bool(_))) {
+            return Err(format!(
+                "Invalid {label} receipt schema: missing boolean 'tainted'"
+            ));
+        }
+        if obj
+            .get("assumptions")
+            .and_then(JsonValue::as_object)
+            .is_none()
+        {
+            return Err(format!(
+                "Invalid {label} receipt schema: missing object 'assumptions'"
+            ));
+        }
+        Ok(())
+    };
+    validate(&base, "base")?;
+    validate(&head, "head")?;
+
     let get_i64 = |v: &JsonValue, section: &str, key: &str| -> i64 {
         match v
             .as_object()
@@ -302,6 +393,12 @@ pub fn diff_receipts_json(base_raw: &str, head_raw: &str) -> Result<JsonValue, S
             .and_then(JsonValue::as_str)
             .map(ToOwned::to_owned)
     };
+    let get_arr_len = |v: &JsonValue, key: &str| -> usize {
+        v.as_object()
+            .and_then(|o| o.get(key))
+            .and_then(JsonValue::as_array)
+            .map_or(0, Vec::len)
+    };
 
     let waived_delta = get_i64(&head, "assumptions", "waived_count")
         - get_i64(&base, "assumptions", "waived_count");
@@ -314,6 +411,12 @@ pub fn diff_receipts_json(base_raw: &str, head_raw: &str) -> Result<JsonValue, S
     let asm_delta = get_i64(&head, "assumptions", "inline_asm_count")
         - get_i64(&base, "assumptions", "inline_asm_count");
 
+    let head_failed_count = get_arr_len(&head, "failed_steps");
+    let skipped_delta = i64::try_from(get_arr_len(&head, "skipped_steps")).unwrap_or(0)
+        - i64::try_from(get_arr_len(&base, "skipped_steps")).unwrap_or(0);
+    let degraded_delta = i64::try_from(get_arr_len(&head, "degraded_steps")).unwrap_or(0)
+        - i64::try_from(get_arr_len(&base, "degraded_steps")).unwrap_or(0);
+
     let base_tainted = get_bool(&base, "tainted");
     let head_tainted = get_bool(&head, "tainted");
     let regressed = waived_delta > 0
@@ -321,6 +424,9 @@ pub fn diff_receipts_json(base_raw: &str, head_raw: &str) -> Result<JsonValue, S
         || unsafe_delta > 0
         || ffi_delta > 0
         || asm_delta > 0
+        || head_failed_count > 0
+        || skipped_delta > 0
+        || degraded_delta > 0
         || (!base_tainted && head_tainted);
 
     let opt = |v: Option<String>| match v {
@@ -339,25 +445,23 @@ pub fn diff_receipts_json(base_raw: &str, head_raw: &str) -> Result<JsonValue, S
         ("unsafe_blocks_delta", JsonValue::Integer(unsafe_delta)),
         ("ffi_extern_delta", JsonValue::Integer(ffi_delta)),
         ("inline_asm_delta", JsonValue::Integer(asm_delta)),
+        ("skipped_steps_delta", JsonValue::Integer(skipped_delta)),
+        ("degraded_steps_delta", JsonValue::Integer(degraded_delta)),
     ]))
 }
 
-/// Persists a verification receipt JSON file (creating parent directories if needed).
+/// Persists a verification receipt JSON file atomically (creating parent directories if needed).
 pub fn write_receipt_file(
     cwd: &Path,
     path: &Path,
     receipt: &VerificationReceipt,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
-    }
-    fs::write(path, format!("{}\n", receipt.to_json().to_pretty_string()))
+    let body = format!("{}\n", receipt.to_json().to_pretty_string());
+    atomic_write(path, body.as_bytes())
         .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
     if path.starts_with(cwd.join(".ohmyrust")) {
-        let _ = ensure_gitignore_entry(cwd, ".ohmyrust/");
+        ensure_gitignore_entry(cwd, ".ohmyrust/")
+            .map_err(|e| format!("Failed to update .gitignore: {e}"))?;
     }
     Ok(())
 }
@@ -384,6 +488,8 @@ mod tests {
         }];
         let metrics = CodeMetrics {
             unsafe_blocks_count: 1,
+            unsafe_fn_count: 0,
+            unsafe_impl_count: 0,
             unsafe_contract_tags_count: 1,
             allow_attributes_count: 0,
             ffi_extern_count: 1,

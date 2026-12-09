@@ -36,11 +36,7 @@ fn main() -> ExitCode {
         }
     };
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "CLI exit codes are 0..=255"
-    )]
+    #[expect(clippy::cast_sign_loss, reason = "CLI exit codes are 0..=255")]
     let byte = (code & 0xFF) as u8;
     ExitCode::from(byte)
 }

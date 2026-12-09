@@ -24,7 +24,9 @@ missing_debug_implementations = "warn"
 [lints.clippy]
 # Safety & explicitness
 undocumented_unsafe_blocks = "deny"
+allow_attributes = "warn"
 allow_attributes_without_reason = "deny"
+redundant_clone = "warn"
 
 # No panics in production paths (tests exempted via clippy.toml)
 unwrap_used = "deny"
@@ -33,6 +35,7 @@ panic = "deny"
 
 # Prevent silent lossy casts
 cast_possible_truncation = "warn"
+cast_precision_loss = "warn"
 cast_sign_loss = "warn"
 cast_lossless = "warn"
 

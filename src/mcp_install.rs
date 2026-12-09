@@ -225,6 +225,26 @@ fn update_json_config(
     Ok(true)
 }
 
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
 fn update_codex_toml(
     path: &Path,
     action: McpInstallAction,
@@ -245,7 +265,7 @@ fn update_codex_toml(
     let mut array_depth = 0_usize;
     for line in existing.lines() {
         let trimmed = line.trim();
-        let header_part = trimmed.split('#').next().unwrap_or("").trim();
+        let header_part = strip_toml_comment(trimmed).trim();
         if header_part == "[mcp_servers.ohmyrust]" || header_part == "[mcp_servers.\"ohmyrust\"]" {
             found = true;
             skipping = true;
@@ -395,4 +415,21 @@ pub fn run_mcp_install(
         println!("{prefix}No MCP harness directories detected (pass --all or --target <name>).");
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_toml_comment;
+
+    #[test]
+    fn strip_toml_comment_preserves_hash_inside_strings() {
+        assert_eq!(
+            strip_toml_comment("url = \"https://a#b\" # trailing"),
+            "url = \"https://a#b\" "
+        );
+        assert_eq!(
+            strip_toml_comment("[mcp_servers.ohmyrust] # ok"),
+            "[mcp_servers.ohmyrust] "
+        );
+    }
 }

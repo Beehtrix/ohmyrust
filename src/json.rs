@@ -135,8 +135,11 @@ fn write_pretty(value: &JsonValue, depth: usize, out: &mut String) {
         }
         JsonValue::Number(n) => {
             if n.is_finite() {
-                if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n <= (i64::MAX as f64) {
-                    #[allow(
+                if n.fract() == 0.0
+                    && *n >= -9_223_372_036_854_775_808.0
+                    && *n < 9_223_372_036_854_775_808.0
+                {
+                    #[expect(
                         clippy::cast_possible_truncation,
                         reason = "checked finite and within i64 bounds"
                     )]
@@ -199,8 +202,11 @@ fn write_compact(value: &JsonValue, out: &mut String) {
         }
         JsonValue::Number(n) => {
             if n.is_finite() {
-                if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n <= (i64::MAX as f64) {
-                    #[allow(
+                if n.fract() == 0.0
+                    && *n >= -9_223_372_036_854_775_808.0
+                    && *n < 9_223_372_036_854_775_808.0
+                {
+                    #[expect(
                         clippy::cast_possible_truncation,
                         reason = "checked finite and within i64 bounds"
                     )]
@@ -540,4 +546,16 @@ pub fn parse_json(input: &str) -> Result<JsonValue, JsonParseError> {
         return Err(parser.err("trailing characters after JSON value"));
     }
     Ok(val)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn float_at_2_pow_63_does_not_saturate_to_i64_max() {
+        let val = JsonValue::Number(9_223_372_036_854_775_808.0);
+        let serialized = val.to_compact_string();
+        assert_ne!(serialized, "9223372036854775807");
+    }
 }

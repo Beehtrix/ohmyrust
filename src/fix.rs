@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audit::{AuditOptions, run_audit};
-use crate::cli::{ApplyMode, OutputMode, OverwriteMode, StrictMode};
+use crate::cli::{ApplyMode, ArgCursor, OutputMode, OverwriteMode, StrictMode};
 use crate::fs_util::{atomic_write, resolve_cwd, run_command_with_timeout, tail_chars};
 use crate::init::{HooksMode, InitOptions, plan_init};
 use crate::json::JsonValue;
@@ -140,6 +140,46 @@ fn extract_git_url(line: &str) -> Option<String> {
     None
 }
 
+fn strip_inline_branch_attr(inside: &str) -> String {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_quote = false;
+    let mut escaped = false;
+    for ch in inside.chars() {
+        if escaped {
+            escaped = false;
+            current.push(ch);
+            continue;
+        }
+        match ch {
+            '\\' if in_quote => {
+                escaped = true;
+                current.push(ch);
+            }
+            '"' => {
+                in_quote = !in_quote;
+                current.push(ch);
+            }
+            ',' if !in_quote => {
+                let t = current.trim();
+                let is_branch =
+                    t.starts_with("branch") && t["branch".len()..].trim_start().starts_with('=');
+                if !t.is_empty() && !is_branch {
+                    parts.push(t.to_owned());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let t = current.trim();
+    let is_branch = t.starts_with("branch") && t["branch".len()..].trim_start().starts_with('=');
+    if !t.is_empty() && !is_branch {
+        parts.push(t.to_owned());
+    }
+    parts.join(", ")
+}
+
 fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
     let cargo_path = cwd.join("Cargo.toml");
     let Ok(content) = fs::read_to_string(&cargo_path) else {
@@ -163,7 +203,9 @@ fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
         {
             continue;
         }
-        if let Some(url) = extract_git_url(trimmed) {
+        if let Some(url) = extract_git_url(trimmed)
+            && line.rfind('}').is_some()
+        {
             if apply == ApplyMode::DryRun {
                 pinned += 1;
                 continue;
@@ -177,15 +219,15 @@ fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
                 && let Some(sha) = res.stdout.split_whitespace().next()
                 && sha.len() >= 7
                 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Some(brace_start) = line.find('{')
                 && let Some(brace_end) = line.rfind('}')
+                && brace_end > brace_start
             {
-                let before = line[..brace_end].trim_end();
-                let sep = if before.ends_with(',') || before.ends_with('{') {
-                    " "
-                } else {
-                    ", "
-                };
-                *line = format!("{before}{sep}rev = \"{sha}\" }}");
+                let prefix = &line[..=brace_start];
+                let suffix = &line[brace_end + 1..];
+                let cleaned_inner = strip_inline_branch_attr(&line[brace_start + 1..brace_end]);
+                let sep = if cleaned_inner.is_empty() { "" } else { ", " };
+                *line = format!("{prefix} {cleaned_inner}{sep}rev = \"{sha}\" }}{suffix}");
                 pinned += 1;
             }
         }
@@ -520,9 +562,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut resolve_wrapper: Option<String> = None;
     let mut pin_git = PinGitMode::Skip;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--apply" {
             apply = ApplyMode::Apply;
         } else if arg == "--dry-run" {
@@ -531,18 +572,11 @@ pub fn run_cli(args: &[String]) -> i32 {
             mode = OutputMode::Json;
         } else if arg == "--pin-git" {
             pin_git = PinGitMode::Pin;
-        } else if arg == "--resolve-wrapper" && idx + 1 < args.len() {
-            resolve_wrapper = Some(args[idx + 1].to_owned());
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--resolve-wrapper=") {
+        } else if let Some(val) = cur.match_value(arg, "--resolve-wrapper") {
             resolve_wrapper = Some(val.to_owned());
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd_arg = Some(PathBuf::from(&args[idx + 1]));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd_arg = Some(PathBuf::from(val));
         }
-        idx += 1;
     }
 
     let report = run_fix_with_options(&FixOptions {

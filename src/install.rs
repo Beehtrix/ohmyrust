@@ -199,7 +199,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 
     let targets = global_targets();
-    if let Some(name) = target_name.clone() {
+    if let Some(ref name) = target_name {
         let Some((_, dest)) = targets.iter().find(|(n, _)| *n == name) else {
             let valid: Vec<&str> = targets.iter().map(|(n, _)| *n).collect();
             eprintln!("Unknown target: {name}. Valid: {}", valid.join(", "));
@@ -214,7 +214,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             println!("{prefix}Removed ({name}) -> {}", dest.display());
             if with_mcp {
-                return run_mcp_install(None, Some(&name), mcp_scope, mcp_action, apply);
+                return run_mcp_install(None, Some(name), mcp_scope, mcp_action, apply);
             }
             return 0;
         }
@@ -226,7 +226,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         println!("{prefix}Installed ohmyrust skill -> {}", dest.display());
         if with_mcp {
-            return run_mcp_install(None, Some(&name), mcp_scope, mcp_action, apply);
+            return run_mcp_install(None, Some(name), mcp_scope, mcp_action, apply);
         }
         return 0;
     }

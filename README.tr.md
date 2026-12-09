@@ -182,7 +182,7 @@ ohmyrust mcp
 
 - `deps`: `Cargo.lock` içinde aynı crate'in birden fazla sürümünü bulur.
 - `timings`: `cargo build --timings` HTML çıktısını ayrıştırarak en yavaş derlenen crate'leri toplar ve listeler.
-- `mcp`: 11 aracı (`ohmyrust_doctor`, `ohmyrust_init`, `ohmyrust_audit`, `ohmyrust_waive`, `ohmyrust_fix`, `ohmyrust_gate`, `ohmyrust_deps`, `ohmyrust_timings`, `ohmyrust_port`, `ohmyrust_clean`, `ohmyrust_new`) sunan sıfır bağımlılıklı stdio JSON-RPC 2.0 MCP sunucusunu çalıştırır.
+- `mcp`: 12 aracı (`ohmyrust_doctor`, `ohmyrust_init`, `ohmyrust_audit`, `ohmyrust_waive`, `ohmyrust_fix`, `ohmyrust_gate`, `ohmyrust_inspect`, `ohmyrust_deps`, `ohmyrust_timings`, `ohmyrust_port`, `ohmyrust_clean`, `ohmyrust_new`) sunan sıfır bağımlılıklı stdio JSON-RPC 2.0 MCP sunucusunu çalıştırır.
 
 ---
 

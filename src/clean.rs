@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cli::{ApplyMode, OutputMode};
+use crate::cli::{ApplyMode, ArgCursor, OutputMode};
 use crate::fs_util::{
     dir_size_bytes, head_chars, probe_command, resolve_cwd, run_command_with_timeout,
 };
@@ -29,7 +29,7 @@ pub struct CleanReport {
 }
 
 fn bytes_to_mb(bytes: u64) -> f64 {
-    #[allow(
+    #[expect(
         clippy::cast_precision_loss,
         reason = "display-only MB conversion from byte count"
     )]
@@ -87,6 +87,30 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
     let mut strategy = "none".to_owned();
     let mut action_result = None;
 
+    let run_external_gc = |args: &[&str]| -> CleanActionResult {
+        match run_command_with_timeout("cargo", args, Some(&cwd), Duration::from_secs(60)) {
+            Ok(res) if res.timed_out => CleanActionResult {
+                exit_code: 2,
+                output: "Command timed out after 60s".to_owned(),
+            },
+            Ok(res) => {
+                let text = if res.stdout.trim().is_empty() {
+                    res.stderr
+                } else {
+                    res.stdout
+                };
+                CleanActionResult {
+                    exit_code: res.exit_code,
+                    output: head_chars(&text, 1500),
+                }
+            }
+            Err(err) => CleanActionResult {
+                exit_code: 2,
+                output: err.to_string(),
+            },
+        }
+    };
+
     if !exists {
         strategy = "skipped".to_owned();
     } else if is_apply && mb_before < threshold_mb {
@@ -104,19 +128,7 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
         } else {
             &["steward", "gc"]
         };
-        if let Ok(res) =
-            run_command_with_timeout("cargo", args, Some(&cwd), Duration::from_secs(60))
-        {
-            let text = if res.stdout.trim().is_empty() {
-                res.stderr
-            } else {
-                res.stdout
-            };
-            action_result = Some(CleanActionResult {
-                exit_code: res.exit_code,
-                output: head_chars(&text, 1500),
-            });
-        }
+        action_result = Some(run_external_gc(args));
     } else if has_cargo_gc {
         strategy = "cargo-gc".to_owned();
         let args: &[&str] = if is_apply {
@@ -124,19 +136,7 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
         } else {
             &["gc", "--unused", "--dry-run"]
         };
-        if let Ok(res) =
-            run_command_with_timeout("cargo", args, Some(&cwd), Duration::from_secs(60))
-        {
-            let text = if res.stdout.trim().is_empty() {
-                res.stderr
-            } else {
-                res.stdout
-            };
-            action_result = Some(CleanActionResult {
-                exit_code: res.exit_code,
-                output: head_chars(&text, 1500),
-            });
-        }
+        action_result = Some(run_external_gc(args));
     } else if exists {
         let inc_dirs = collect_incremental_dirs(&target_dir);
         if !inc_dirs.is_empty() {
@@ -145,15 +145,18 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
             let reclaim_mb = bytes_to_mb(reclaim_bytes);
             if is_apply {
                 let mut removed = 0_usize;
+                let mut failed = 0_usize;
                 for d in &inc_dirs {
                     if std::fs::remove_dir_all(d).is_ok() {
                         removed += 1;
+                    } else {
+                        failed += 1;
                     }
                 }
                 action_result = Some(CleanActionResult {
-                    exit_code: 0,
+                    exit_code: if failed > 0 { 2 } else { 0 },
                     output: format!(
-                        "Removed {removed} incremental/tmp cache dir(s) (~{reclaim_mb} MB)."
+                        "Removed {removed} incremental/tmp cache dir(s) (~{reclaim_mb} MB), {failed} failed."
                     ),
                 });
             } else {
@@ -254,36 +257,23 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut mode = OutputMode::Human;
     let mut min_mb = 0.0_f64;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--apply" {
             apply = ApplyMode::Apply;
         } else if arg == "--dry-run" {
             apply = ApplyMode::DryRun;
         } else if arg == "--json" {
             mode = OutputMode::Json;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd_arg = Some(PathBuf::from(&args[idx + 1]));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd_arg = Some(PathBuf::from(val));
-        } else if arg == "--min-mb" && idx + 1 < args.len() {
-            if let Ok(v) = args[idx + 1].parse::<f64>()
-                && v.is_finite()
-                && v >= 0.0
-            {
-                min_mb = v;
-            }
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--min-mb=")
+        } else if let Some(val) = cur.match_value(arg, "--min-mb")
             && let Ok(v) = val.parse::<f64>()
             && v.is_finite()
             && v >= 0.0
         {
             min_mb = v;
         }
-        idx += 1;
     }
 
     let report = run_clean(cwd_arg.as_deref(), apply, min_mb);
@@ -305,4 +295,15 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     }
     report.exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bytes_to_mb;
+
+    #[test]
+    fn bytes_to_mb_rounds_to_two_decimals() {
+        assert_eq!(bytes_to_mb(1_048_576), 1.0);
+        assert_eq!(bytes_to_mb(524_288), 0.5);
+    }
 }

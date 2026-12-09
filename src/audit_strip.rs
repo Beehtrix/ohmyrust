@@ -168,14 +168,15 @@ pub fn contains_word_at_start(s: &str, word: &str) -> bool {
 }
 
 pub fn has_method_call(code: &str, method: &str) -> bool {
-    let needle = format!(".{method}");
     let mut start = 0;
-    while let Some(pos) = code[start..].find(&needle) {
-        let after = &code[start + pos + needle.len()..];
-        if after.trim_start().starts_with('(') {
+    while let Some(dot) = code[start..].find('.') {
+        let after_dot = &code[start + dot + 1..];
+        if let Some(rest) = after_dot.strip_prefix(method)
+            && rest.trim_start().starts_with('(')
+        {
             return true;
         }
-        start += pos + needle.len();
+        start += dot + 1;
     }
     false
 }
@@ -197,32 +198,32 @@ pub fn count_clone_calls(code: &str) -> usize {
 }
 
 pub fn has_macro_call(code: &str, macro_name: &str) -> bool {
-    let needle = format!("{macro_name}!");
     let bytes = code.as_bytes();
     let mut start = 0;
-    while let Some(pos) = code[start..].find(&needle) {
+    while let Some(pos) = code[start..].find(macro_name) {
         let abs = start + pos;
         let before_ok = abs == 0 || !is_ident_byte(bytes[abs - 1]);
-        let after = &code[abs + needle.len()..];
+        let after_name = &code[abs + macro_name.len()..];
         if before_ok
+            && let Some(after_bang) = after_name.strip_prefix('!')
             && matches!(
-                after.trim_start().as_bytes().first(),
+                after_bang.trim_start().as_bytes().first(),
                 Some(b'(' | b'[' | b'{')
             )
         {
             return true;
         }
-        start = abs + needle.len();
+        start = abs + macro_name.len();
     }
     false
 }
 
 pub fn has_hardcoded_secret(raw_line: &str) -> bool {
+    const PREFIXES: &[&str] = &["AKIA", "ghp_", "github_pat_", "sk-proj-"];
     let trimmed = raw_line.trim();
     if trimmed.starts_with("//") {
         return false;
     }
-    const PREFIXES: &[&str] = &["AKIA", "ghp_", "github_pat_", "sk-proj-"];
     for pat in PREFIXES {
         let mut start = 0;
         while let Some(pos) = raw_line[start..].find(pat) {
@@ -241,4 +242,17 @@ pub fn has_hardcoded_secret(raw_line: &str) -> bool {
     let has_pem_begin = raw_line.contains("-----BEGIN ");
     let has_pem_key = raw_line.contains("PRIVATE KEY-----");
     has_pem_begin && has_pem_key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_and_macro_checks_match_without_false_positives() {
+        assert!(has_method_call("foo.unwrap()", "unwrap"));
+        assert!(!has_method_call("foo.unwrap_or(0)", "unwrap"));
+        assert!(has_macro_call("panic![\"boom\"]", "panic"));
+        assert!(!has_macro_call("my_panic!()", "panic"));
+    }
 }

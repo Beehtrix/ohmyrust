@@ -120,7 +120,7 @@ Scaffolds `cli`, `lib`, `service`, `workspace`, `rune-gui`, `gpui`, `iced`, or `
 ohmyrust doctor --json --cwd /path/to/rust-project
 ```
 
-Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `cargo-miri`, `cargo-anneal`, `rust-analyzer`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`), `RUSTC_WRAPPER` conflicts, edition, and project config files.
+Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `cargo-careful`, `cargo-kani`, `cargo-geiger`, `cargo-vet`, `cargo-miri`, `cargo-anneal`, `rust-analyzer`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`) in parallel, `RUSTC_WRAPPER` conflicts, edition, and project config files.
 
 ### 3. `init` — Scaffold Lints, `deny.toml`, `justfile`, CI &amp; Linker
 
@@ -170,7 +170,7 @@ ohmyrust inspect .ohmyrust/receipt.json --json
 ohmyrust inspect --diff base-receipt.json head-receipt.json --json
 ```
 
-Runs `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, `cargo machete`, and optional `--verify-unsafe` (`cargo anneal verify` / `cargo miri test`)—reporting `pass`, `fail`, or `degraded` per gate, emitting a taint-tracked verification receipt (`.ohmyrust/receipt.json`), and honoring `fmt_args`, `clippy_args`, and `test_args` overrides in `.ohmyrust/project.json`.
+Runs `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, `cargo machete`, and optional `--verify-unsafe` (`cargo anneal verify` → `cargo kani` → `cargo careful test` → `cargo miri test`)—reporting `pass`, `fail`, or `degraded` per gate, emitting a taint-tracked verification receipt (`.ohmyrust/receipt.json`), and honoring `fmt_args`, `clippy_args`, and `test_args` overrides in `.ohmyrust/project.json`.
 
 ---
 
@@ -184,7 +184,7 @@ ohmyrust mcp
 
 - `deps`: Parses `Cargo.lock` for duplicate crate versions.
 - `timings`: Parses `cargo build --timings` HTML to aggregate and list the slowest compiled crates (with duplicate-crate `cargo-hakari` hints).
-- `mcp`: Runs a zero-dependency stdio JSON-RPC 2.0 MCP server exposing `ohmyrust_doctor`, `ohmyrust_init`, `ohmyrust_audit`, `ohmyrust_waive`, `ohmyrust_fix`, `ohmyrust_gate`, `ohmyrust_deps`, `ohmyrust_timings`, `ohmyrust_port`, `ohmyrust_clean`, and `ohmyrust_new`.
+- `mcp`: Runs a zero-dependency stdio JSON-RPC 2.0 MCP server exposing 12 tools (`ohmyrust_doctor`, `ohmyrust_init`, `ohmyrust_audit`, `ohmyrust_waive`, `ohmyrust_fix`, `ohmyrust_gate`, `ohmyrust_inspect`, `ohmyrust_deps`, `ohmyrust_timings`, `ohmyrust_port`, `ohmyrust_clean`, and `ohmyrust_new`).
 
 ---
 

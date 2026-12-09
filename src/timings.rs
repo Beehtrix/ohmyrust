@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cli::OutputMode;
-use crate::deps::analyze_deps;
+use crate::cli::{ArgCursor, OutputMode};
+use crate::deps::find_duplicate_crates;
 use crate::fs_util::{resolve_cwd, run_command_with_timeout};
 use crate::json::{JsonValue, parse_json};
 
@@ -77,6 +77,10 @@ pub fn parse_timing_html(html: &str) -> Vec<CrateTiming> {
             };
             let dur = match obj.get("duration") {
                 Some(JsonValue::Number(n)) => Some(*n),
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "build timing durations are display-only f64 seconds"
+                )]
                 Some(JsonValue::Integer(i)) => Some(*i as f64),
                 _ => None,
             };
@@ -194,9 +198,9 @@ pub fn analyze_timings(cwd_opt: Option<&Path>, action: TimingsAction) -> Timings
 
     let html = fs::read_to_string(&report_path).unwrap_or_default();
     let slowest_crates = parse_timing_html(&html);
-    let deps = analyze_deps(Some(&cwd));
-    let overlap_note = if !deps.duplicates.is_empty() && !slowest_crates.is_empty() {
-        let dup_names: Vec<&str> = deps.duplicates.iter().map(|d| d.name.as_str()).collect();
+    let duplicates = find_duplicate_crates(&cwd);
+    let overlap_note = if !duplicates.is_empty() && !slowest_crates.is_empty() {
+        let dup_names: Vec<&str> = duplicates.iter().map(|d| d.name.as_str()).collect();
         let slow_dups: Vec<&str> = slowest_crates
             .iter()
             .filter(|c| dup_names.contains(&c.name.as_str()))
@@ -268,20 +272,15 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut mode = OutputMode::Human;
     let mut action = TimingsAction::InspectOnly;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--json" {
             mode = OutputMode::Json;
         } else if arg == "--run" {
             action = TimingsAction::RunBuild;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd_arg = Some(PathBuf::from(&args[idx + 1]));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd_arg = Some(PathBuf::from(val));
         }
-        idx += 1;
     }
 
     let report = analyze_timings(cwd_arg.as_deref(), action);

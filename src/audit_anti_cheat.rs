@@ -18,26 +18,51 @@ pub(crate) fn is_trivial_reason(reason: &str) -> bool {
         .trim()
         .trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == '!')
         .trim();
-    if cleaned.len() < MIN_REASON_LEN {
+    if cleaned.chars().count() < MIN_REASON_LEN {
         return true;
     }
     let lower = cleaned.to_ascii_lowercase();
-    TRIVIAL_REASONS.contains(&lower.as_str())
+    if TRIVIAL_REASONS.contains(&lower.as_str()) {
+        return true;
+    }
+    lower.starts_with("todo:")
+        || lower.starts_with("fixme:")
+        || lower.contains("document reason")
+        || lower.contains("temporary workaround")
+        || lower.contains("placeholder")
 }
 
-/// Extracts `reason = "..."` from an attribute or inline waiver line.
+/// Extracts `reason = "..."` from an attribute or inline waiver line, handling whitespace and `\"`.
 pub(crate) fn extract_reason_literal(text: &str) -> Option<&str> {
-    let pos = text.find("reason=").or_else(|| text.find("reason ="))?;
-    let after_key = &text[pos..];
-    let eq_pos = after_key.find('=')?;
-    let after_eq = after_key[eq_pos + 1..].trim_start();
-    let quote = after_eq.chars().next()?;
-    if quote != '"' {
-        return None;
+    let mut search_from = 0;
+    while let Some(rel_pos) = text[search_from..].find("reason") {
+        let pos = search_from + rel_pos;
+        let before_ok = pos == 0
+            || !text.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                && text.as_bytes()[pos - 1] != b'_';
+        let after = &text[pos + "reason".len()..];
+        let trimmed_after = after.trim_start();
+        if before_ok && let Some(after_eq) = trimmed_after.strip_prefix('=') {
+            let after_val = after_eq.trim_start();
+            if let Some(inner) = after_val.strip_prefix('"') {
+                let mut escaped = false;
+                for (i, ch) in inner.char_indices() {
+                    if escaped {
+                        escaped = false;
+                        continue;
+                    }
+                    if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        return Some(&inner[..i]);
+                    }
+                }
+                return None;
+            }
+        }
+        search_from = pos + "reason".len();
     }
-    let inner = &after_eq[1..];
-    let end = inner.find('"')?;
-    Some(&inner[..end])
+    None
 }
 
 /// Checks if a `#[allow(...)]` or `#![allow(...)]` attribute is overly broad.
@@ -133,14 +158,15 @@ pub(crate) fn inspect_safety_comment(
         }
     }
 
-    let finding = if !safety_text.is_empty() && is_trivial_reason(&safety_text) {
+    let finding = if safety_text.trim().is_empty() || is_trivial_reason(&safety_text) {
         Some(Finding {
             rule: "WEAK_SAFETY_COMMENT".to_owned(),
             severity: Severity::Warn,
             file: rel_path.to_owned(),
             line: line_num,
             message: format!(
-                "// SAFETY: comment \"{safety_text}\" is too vague; state the upheld precondition/invariant (PRE:/POST:/INVARIANT:)."
+                "// SAFETY: comment \"{}\" is empty or too vague; state the upheld precondition/invariant (PRE:/POST:/INVARIANT:).",
+                safety_text.trim()
             ),
         })
     } else {
@@ -173,6 +199,18 @@ pub(crate) fn has_inline_waiver(lines: &[&str], line_idx: usize, rule: &str) -> 
 }
 
 pub(crate) fn collect_changed_rel_paths(cwd: &Path) -> Option<Vec<String>> {
+    let prefix_res = run_command_with_timeout(
+        "git",
+        &["rev-parse", "--show-prefix"],
+        Some(cwd),
+        Duration::from_secs(3),
+    )
+    .ok();
+    let prefix = prefix_res
+        .filter(|r| r.exit_code == 0)
+        .map(|r| r.stdout.trim().to_owned())
+        .unwrap_or_default();
+
     let res = run_command_with_timeout(
         "git",
         &["status", "--porcelain", "--untracked-files=all", "--", "."],
@@ -191,8 +229,13 @@ pub(crate) fn collect_changed_rel_paths(cwd: &Path) -> Option<Vec<String>> {
         let raw = line[3..].trim();
         let target = raw.rsplit(" -> ").next().unwrap_or(raw).trim();
         let cleaned = target.trim_matches('"').replace('\\', "/");
-        if !cleaned.is_empty() {
-            paths.push(cleaned);
+        let rel = if !prefix.is_empty() && cleaned.starts_with(&prefix) {
+            cleaned[prefix.len()..].to_owned()
+        } else {
+            cleaned
+        };
+        if !rel.is_empty() {
+            paths.push(rel);
         }
     }
     Some(paths)

@@ -99,10 +99,10 @@ pub fn run_cli(args: &[String]) -> i32 {
         };
         match diff_receipts_json(&base_raw, &head_raw) {
             Ok(diff_val) => {
+                let regressed = bool_field(&diff_val, "regressed").unwrap_or(false);
                 match mode {
                     OutputMode::Json => println!("{}", diff_val.to_pretty_string()),
                     OutputMode::Human => {
-                        let regressed = bool_field(&diff_val, "regressed").unwrap_or(false);
                         println!(
                             "ohmyrust receipt diff — {}",
                             if regressed { "REGRESSED" } else { "OK" }
@@ -110,7 +110,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                         println!("{}", diff_val.to_pretty_string());
                     }
                 }
-                return 0;
+                return if regressed { 2 } else { 0 };
             }
             Err(e) => {
                 eprintln!("Error: {e}");
@@ -126,6 +126,16 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
     match parse_json(&raw) {
         Ok(val) => {
+            let valid_schema = val
+                .as_object()
+                .is_some_and(|o| o.contains_key("tainted") && o.contains_key("assumptions"));
+            if !valid_schema {
+                eprintln!(
+                    "Invalid receipt schema in {}: missing 'tainted' or 'assumptions'",
+                    path.display()
+                );
+                return 2;
+            }
             match mode {
                 OutputMode::Json => println!("{}", val.to_pretty_string()),
                 OutputMode::Human => println!("{}", format_human_receipt(&val)),

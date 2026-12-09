@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::cli::OutputMode;
+use crate::cli::{ArgCursor, OutputMode};
 use crate::fs_util::{home_dir, probe_command, resolve_cwd};
 use crate::json::{JsonValue, parse_json};
 
@@ -268,138 +268,156 @@ pub fn inspect_project(cwd: &Path) -> ProjectInspection {
 pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
     let cwd = resolve_cwd(cwd_opt);
 
-    let core = vec![
-        (
-            "rustc",
-            ToolStatus::from_probe(probe_command("rustc", &["--version"])),
-        ),
-        (
-            "cargo",
-            ToolStatus::from_probe(probe_command("cargo", &["--version"])),
-        ),
-        (
-            "rustfmt",
-            ToolStatus::from_probe(probe_command("rustfmt", &["--version"])),
-        ),
-        (
-            "clippy",
-            ToolStatus::from_probe(probe_command("cargo", &["clippy", "--version"])),
-        ),
-    ];
-
-    let tooling = vec![
+    let probe_specs: &[(&str, &str, &str, &[&str])] = &[
+        ("core", "rustc", "rustc", &["--version"]),
+        ("core", "cargo", "cargo", &["--version"]),
+        ("core", "rustfmt", "rustfmt", &["--version"]),
+        ("core", "clippy", "cargo", &["clippy", "--version"]),
+        ("build_and_cache", "kache", "kache", &["--version"]),
+        ("build_and_cache", "cargo_gc", "cargo", &["gc", "--version"]),
         (
             "build_and_cache",
-            vec![
-                (
-                    "kache",
-                    ToolStatus::from_probe(probe_command("kache", &["--version"])),
-                ),
-                (
-                    "cargo_gc",
-                    ToolStatus::from_probe(probe_command("cargo", &["gc", "--version"])),
-                ),
-                (
-                    "cargo_steward",
-                    ToolStatus::from_probe(probe_command("cargo", &["steward", "--version"])),
-                ),
-                (
-                    "cargo_hakari",
-                    ToolStatus::from_probe(probe_command("cargo", &["hakari", "--version"])),
-                ),
-                (
-                    "sccache",
-                    ToolStatus::from_probe(probe_command("sccache", &["--version"])),
-                ),
-                (
-                    "mold",
-                    ToolStatus::from_probe(probe_command("mold", &["--version"])),
-                ),
-                (
-                    "lld",
-                    ToolStatus::from_probe(probe_command("ld.lld", &["--version"])),
-                ),
-            ],
+            "cargo_steward",
+            "cargo",
+            &["steward", "--version"],
         ),
         (
+            "build_and_cache",
+            "cargo_hakari",
+            "cargo",
+            &["hakari", "--version"],
+        ),
+        ("build_and_cache", "sccache", "sccache", &["--version"]),
+        ("build_and_cache", "mold", "mold", &["--version"]),
+        ("build_and_cache", "lld", "ld.lld", &["--version"]),
+        ("fast_iteration", "blaze", "blaze", &["--version"]),
+        ("fast_iteration", "relax", "relax", &["--help"]),
+        ("fast_iteration", "bacon", "bacon", &["--version"]),
+        (
             "fast_iteration",
-            vec![
-                (
-                    "blaze",
-                    ToolStatus::from_probe(probe_command("blaze", &["--version"])),
-                ),
-                (
-                    "relax",
-                    ToolStatus::from_probe(probe_command("relax", &["--help"])),
-                ),
-                (
-                    "bacon",
-                    ToolStatus::from_probe(probe_command("bacon", &["--version"])),
-                ),
-                (
-                    "cargo_nextest",
-                    ToolStatus::from_probe(probe_command("cargo", &["nextest", "--version"])),
-                ),
-                (
-                    "just",
-                    ToolStatus::from_probe(probe_command("just", &["--version"])),
-                ),
-                (
-                    "rust_analyzer",
-                    ToolStatus::from_probe(probe_command("rust-analyzer", &["--version"])),
-                ),
-            ],
+            "cargo_nextest",
+            "cargo",
+            &["nextest", "--version"],
+        ),
+        ("fast_iteration", "just", "just", &["--version"]),
+        (
+            "fast_iteration",
+            "rust_analyzer",
+            "rust-analyzer",
+            &["--version"],
         ),
         (
             "quality_and_security",
-            vec![
-                (
-                    "cargo_deny",
-                    ToolStatus::from_probe(probe_command("cargo", &["deny", "--version"])),
-                ),
-                (
-                    "cargo_audit",
-                    ToolStatus::from_probe(probe_command("cargo", &["audit", "--version"])),
-                ),
-                (
-                    "cargo_machete",
-                    ToolStatus::from_probe(probe_command("cargo", &["machete", "--version"])),
-                ),
-                (
-                    "cargo_llvm_cov",
-                    ToolStatus::from_probe(probe_command("cargo", &["llvm-cov", "--version"])),
-                ),
-                (
-                    "cargo_mutants",
-                    ToolStatus::from_probe(probe_command("cargo", &["mutants", "--version"])),
-                ),
-                (
-                    "cargo_semver_checks",
-                    ToolStatus::from_probe(probe_command("cargo", &["semver-checks", "--version"])),
-                ),
-                (
-                    "cargo_miri",
-                    ToolStatus::from_probe(probe_command("cargo", &["miri", "--version"])),
-                ),
-                (
-                    "cargo_anneal",
-                    ToolStatus::from_probe(probe_command("cargo", &["anneal", "--version"])),
-                ),
-            ],
+            "cargo_deny",
+            "cargo",
+            &["deny", "--version"],
         ),
         (
-            "porting",
-            vec![
-                (
-                    "rust_anything",
-                    ToolStatus::from_probe(probe_command("rust-anything", &["--version"])),
-                ),
-                (
-                    "fast_anything",
-                    ToolStatus::from_probe(probe_command("fast-anything", &["--version"])),
-                ),
-            ],
+            "quality_and_security",
+            "cargo_audit",
+            "cargo",
+            &["audit", "--version"],
         ),
+        (
+            "quality_and_security",
+            "cargo_machete",
+            "cargo",
+            &["machete", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_llvm_cov",
+            "cargo",
+            &["llvm-cov", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_mutants",
+            "cargo",
+            &["mutants", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_semver_checks",
+            "cargo",
+            &["semver-checks", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_careful",
+            "cargo",
+            &["careful", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_kani",
+            "cargo",
+            &["kani", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_geiger",
+            "cargo",
+            &["geiger", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_vet",
+            "cargo",
+            &["vet", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_miri",
+            "cargo",
+            &["miri", "--version"],
+        ),
+        (
+            "quality_and_security",
+            "cargo_anneal",
+            "cargo",
+            &["anneal", "--version"],
+        ),
+        ("porting", "rust_anything", "rust-anything", &["--version"]),
+        ("porting", "fast_anything", "fast-anything", &["--version"]),
+    ];
+
+    let results: Vec<(&str, &str, ToolStatus)> = std::thread::scope(|s| {
+        let handles: Vec<_> = probe_specs
+            .iter()
+            .map(|(group, name, cmd, args)| {
+                s.spawn(move || {
+                    (
+                        *group,
+                        *name,
+                        ToolStatus::from_probe(probe_command(cmd, args)),
+                    )
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+
+    let mut core = Vec::new();
+    let mut build_and_cache = Vec::new();
+    let mut fast_iteration = Vec::new();
+    let mut quality_and_security = Vec::new();
+    let mut porting = Vec::new();
+    for (group, name, status) in results {
+        match group {
+            "core" => core.push((name, status)),
+            "build_and_cache" => build_and_cache.push((name, status)),
+            "fast_iteration" => fast_iteration.push((name, status)),
+            "quality_and_security" => quality_and_security.push((name, status)),
+            "porting" => porting.push((name, status)),
+            _ => {}
+        }
+    }
+    let tooling = vec![
+        ("build_and_cache", build_and_cache),
+        ("fast_iteration", fast_iteration),
+        ("quality_and_security", quality_and_security),
+        ("porting", porting),
     ];
 
     let project = inspect_project(&cwd);
@@ -679,18 +697,13 @@ impl DoctorReport {
 pub fn run_cli(args: &[String]) -> i32 {
     let mut cwd_arg: Option<PathBuf> = None;
     let mut mode = OutputMode::Human;
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--json" {
             mode = OutputMode::Json;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd_arg = Some(PathBuf::from(&args[idx + 1]));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd_arg = Some(PathBuf::from(val));
         }
-        idx += 1;
     }
 
     let report = run_doctor(cwd_arg.as_deref());
@@ -699,4 +712,20 @@ pub fn run_cli(args: &[String]) -> i32 {
         OutputMode::Human => println!("{}", report.format_human()),
     }
     report.exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_edition_and_tokio_full_work() {
+        let toml = "[package]\nname = \"demo\"\nedition = \"2024\"\n\n[dependencies]\ntokio = { version = \"1\", features = [\"full\"] }\n";
+        assert_eq!(extract_edition(toml).as_deref(), Some("2024"));
+        assert!(has_tokio_full(toml));
+        assert_eq!(
+            extract_rustc_wrappers(Some("[build]\nrustc-wrapper = \"kache\"\n")),
+            vec!["kache"]
+        );
+    }
 }

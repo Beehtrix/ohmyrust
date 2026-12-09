@@ -50,7 +50,9 @@ pub fn add_waiver(
     if let Some(f) = file
         && !f.trim().is_empty()
     {
-        waiver_pairs.push(("file", JsonValue::String(f.replace('\\', "/"))));
+        let normalized = f.trim().replace('\\', "/");
+        let rel = normalized.trim_start_matches("./");
+        waiver_pairs.push(("file", JsonValue::String(rel.to_owned())));
     }
     let new_waiver = JsonValue::from_pairs(waiver_pairs);
 

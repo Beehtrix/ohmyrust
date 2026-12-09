@@ -7,7 +7,7 @@ use crate::json::{JsonValue, parse_json};
 
 pub(crate) fn has_unbounded_channel(code: &str) -> bool {
     let bytes = code.as_bytes();
-    for pat in ["unbounded_channel(", "::unbounded("] {
+    for pat in ["unbounded_channel(", "unbounded_channel::", "::unbounded("] {
         let mut start = 0;
         while let Some(pos) = code[start..].find(pat) {
             let abs = start + pos;
@@ -196,10 +196,45 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
 
         let raw_lines: Vec<&str> = content.lines().collect();
         let mut idx = 0;
+        let mut in_dep_subtable = false;
+        let mut subtable_start_line = 0_usize;
+        let mut subtable_has_git = false;
+        let mut subtable_has_pin = false;
+        let flush_subtable = |findings: &mut Vec<Finding>,
+                              has_git: &mut bool,
+                              has_pin: &mut bool,
+                              line: usize| {
+            if *has_git && !*has_pin {
+                findings.push(Finding {
+                    rule: "UNPINNED_GIT_DEP".to_owned(),
+                    severity: Severity::Warn,
+                    file: rel.clone(),
+                    line,
+                    message: "Git dependency without rev= or tag= (e.g. anomalyco/rune should pin a dev rev).".to_owned(),
+                });
+            }
+            *has_git = false;
+            *has_pin = false;
+        };
+
         while idx < raw_lines.len() {
             let line = raw_lines[idx];
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') || trimmed.is_empty() {
+            let trimmed = strip_toml_inline_comment(line).trim();
+            if trimmed.is_empty() {
+                idx += 1;
+                continue;
+            }
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                flush_subtable(
+                    &mut findings,
+                    &mut subtable_has_git,
+                    &mut subtable_has_pin,
+                    subtable_start_line,
+                );
+                in_dep_subtable = trimmed.starts_with("[dependencies.")
+                    || trimmed.starts_with("[dev-dependencies.")
+                    || trimmed.starts_with("[build-dependencies.");
+                subtable_start_line = idx + 1;
                 idx += 1;
                 continue;
             }
@@ -211,8 +246,8 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                 .saturating_sub(trimmed.matches('}').count());
             while brace_depth > 0 && idx + 1 < raw_lines.len() {
                 idx += 1;
-                let next_trimmed = raw_lines[idx].trim();
-                if !next_trimmed.starts_with('#') {
+                let next_trimmed = strip_toml_inline_comment(raw_lines[idx]).trim();
+                if !next_trimmed.is_empty() {
                     block.push(' ');
                     block.push_str(next_trimmed);
                     brace_depth = brace_depth
@@ -221,7 +256,16 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                 }
             }
 
-            if block.contains("git")
+            if in_dep_subtable {
+                if contains_word(&block, "git") && block.contains('=') {
+                    subtable_has_git = true;
+                }
+                if (contains_word(&block, "rev") || contains_word(&block, "tag"))
+                    && block.contains('=')
+                {
+                    subtable_has_pin = true;
+                }
+            } else if block.contains("git")
                 && block.contains('=')
                 && contains_word(&block, "git")
                 && !contains_word(&block, "rev")
@@ -282,9 +326,35 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
             }
             idx += 1;
         }
+        flush_subtable(
+            &mut findings,
+            &mut subtable_has_git,
+            &mut subtable_has_pin,
+            subtable_start_line,
+        );
     }
 
     findings
+}
+
+fn strip_toml_inline_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
 }
 
 pub(crate) fn load_waivers(cwd: &Path) -> Vec<Waiver> {
@@ -334,4 +404,24 @@ pub(crate) fn is_waived(finding: &Finding, waivers: &[Waiver]) -> bool {
     waivers
         .iter()
         .any(|w| w.rule == finding.rule && w.file.as_deref().is_none_or(|wf| wf == norm_file))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unbounded_channel_and_toml_comments_work() {
+        assert!(has_unbounded_channel(
+            "let (tx, rx) = unbounded_channel::<String>();"
+        ));
+        assert!(has_unbounded_channel(
+            "let (tx, rx) = mpsc::channel::<u8>();"
+        ));
+        assert!(!has_unbounded_channel("let (tx, rx) = mpsc::channel(32);"));
+        assert_eq!(
+            strip_toml_inline_comment("rustls = \"0.23\" # replaces openssl-sys"),
+            "rustls = \"0.23\" "
+        );
+    }
 }

@@ -322,9 +322,14 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> Vec<Finding> {
 
     let file_is_test = is_test_file(rel_path);
     let is_lib_rs = rel_path == "src/lib.rs" || rel_path.ends_with("/src/lib.rs");
-    let has_async_fn = stripped
-        .iter()
-        .any(|l| contains_word(l, "async") && contains_word(l, "fn"));
+    let has_async_fn = !file_is_test
+        && stripped.iter().any(|l| {
+            let t = l.trim();
+            !t.starts_with("#[tokio::test")
+                && !t.starts_with("#[async_std::test")
+                && contains_word(l, "async")
+                && contains_word(l, "fn")
+        });
 
     let mut cfg_test_pending = false;
     let mut cfg_test_active = false;
@@ -454,6 +459,7 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> Vec<Finding> {
                     || prev.starts_with("//")
                     || prev.starts_with("/*")
                     || prev.starts_with('*')
+                    || prev.ends_with("*/")
                     || prev.starts_with("#["))
                 {
                     break;
@@ -480,10 +486,9 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> Vec<Finding> {
         if let Some(f) = check_trivial_attr_reason(trimmed, rel_path, line_num) {
             findings.push(f);
         }
-        if (trimmed.starts_with("#[allow(") || trimmed.starts_with("#![allow("))
-            && trimmed.contains(")]")
-            && !trimmed.contains("reason =")
-            && !trimmed.contains("reason=")
+        if (code_trimmed.starts_with("#[allow(") || code_trimmed.starts_with("#![allow("))
+            && code_trimmed.contains(")]")
+            && extract_reason_literal(trimmed).is_none()
         {
             findings.push(Finding {
                 rule: "ALLOW_WITHOUT_REASON".to_owned(),

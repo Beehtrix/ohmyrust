@@ -59,13 +59,15 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
             format!("Refusing to overwrite symlink {}", path.display()),
         ));
     }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     fs::create_dir_all(parent)?;
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{nanos}", std::process::id()));
     fs::write(&tmp_path, content)?;
     if let Err(err) = fs::rename(&tmp_path, path) {
@@ -106,8 +108,7 @@ pub fn dir_size_bytes(dir: &Path) -> u64 {
 pub fn iso8601_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     // Civil date from unix timestamp (Howard Hinnant's algorithm).
     let days = secs / 86_400;
     let rem = secs % 86_400;
@@ -151,12 +152,14 @@ fn read_pipe_bounded(pipe_opt: Option<impl Read>, max_bytes: usize) -> String {
     };
     let mut buf = Vec::new();
     let mut chunk = [0_u8; 8192];
-    while buf.len() < max_bytes {
+    loop {
         match pipe.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let take = n.min(max_bytes - buf.len());
-                buf.extend_from_slice(&chunk[..take]);
+                if buf.len() < max_bytes {
+                    let take = n.min(max_bytes - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
             }
         }
     }
@@ -169,6 +172,7 @@ pub fn run_command_with_timeout(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> std::io::Result<CommandResult> {
+    const MAX_PIPE_BYTES: usize = 8 * 1024 * 1024;
     let start = Instant::now();
     let mut command = Command::new(cmd);
     command
@@ -184,7 +188,6 @@ pub fn run_command_with_timeout(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    const MAX_PIPE_BYTES: usize = 8 * 1024 * 1024;
     let stdout_handle = thread::spawn(move || read_pipe_bounded(stdout_pipe, MAX_PIPE_BYTES));
     let stderr_handle = thread::spawn(move || read_pipe_bounded(stderr_pipe, MAX_PIPE_BYTES));
 
@@ -331,5 +334,23 @@ pub fn ensure_gitignore_entry(cwd: &Path, entry: &str) -> std::io::Result<bool> 
     } else {
         atomic_write(&gitignore_path, format!("{entry}\n").as_bytes())?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_strips_ansi_and_bidi() {
+        let raw = "\x1b[31mwarn\x1b[0m\x1b]0;title\x07\u{202E}txt\r";
+        assert_eq!(sanitize_terminal_text(raw), "warntxt ");
+    }
+
+    #[test]
+    fn read_pipe_bounded_drains_beyond_cap() {
+        let data = vec![b'x'; 20_000];
+        let out = read_pipe_bounded(Some(std::io::Cursor::new(data)), 128);
+        assert_eq!(out.len(), 128);
     }
 }

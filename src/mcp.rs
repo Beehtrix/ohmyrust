@@ -141,7 +141,7 @@ fn tools_list() -> JsonValue {
         ),
         tool_def(
             "ohmyrust_audit",
-            "Run 20-rule zero-compile static analysis on a Rust project.",
+            "Run 24-rule zero-compile static analysis on a Rust project.",
             schema_props(
                 vec![
                     ("cwd", prop_str("Target project directory")),
@@ -200,6 +200,14 @@ fn tools_list() -> JsonValue {
                         prop_str_array("Gate steps to skip (e.g. deny, machete)"),
                     ),
                     ("fail_fast", prop_bool("Stop on first failing gate step")),
+                    (
+                        "verify_unsafe",
+                        prop_bool("Run anneal/kani/careful/miri when unsafe code is present"),
+                    ),
+                    (
+                        "receipt",
+                        prop_bool("Write verification receipt to .ohmyrust/receipt.json"),
+                    ),
                 ],
                 Vec::new(),
             ),
@@ -260,6 +268,22 @@ fn tools_list() -> JsonValue {
                 vec!["kind", "name"],
             ),
         ),
+        tool_def(
+            "ohmyrust_inspect",
+            "Inspect or diff .ohmyrust/receipt.json verification receipts.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    (
+                        "receipt",
+                        prop_str("Path to receipt JSON (default .ohmyrust/receipt.json)"),
+                    ),
+                    ("base", prop_str("Base receipt path for diff mode")),
+                    ("head", prop_str("Head receipt path for diff mode")),
+                ],
+                Vec::new(),
+            ),
+        ),
     ];
 
     JsonValue::from_pairs(vec![("tools", JsonValue::Array(tools))])
@@ -279,6 +303,10 @@ fn arg_bool(args: &BTreeMap<String, JsonValue>, key: &str) -> Option<bool> {
 fn arg_f64(args: &BTreeMap<String, JsonValue>, key: &str) -> Option<f64> {
     match args.get(key) {
         Some(JsonValue::Number(n)) => Some(*n),
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "MCP numeric arguments are represented as f64"
+        )]
         Some(JsonValue::Integer(i)) => Some(*i as f64),
         _ => None,
     }
@@ -415,6 +443,37 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
             })
             .to_json()
         }
+        "ohmyrust_inspect" => {
+            if let (Some(base), Some(head)) = (arg_str(args, "base"), arg_str(args, "head")) {
+                let base_path = if std::path::Path::new(&base).is_absolute() {
+                    std::path::PathBuf::from(&base)
+                } else {
+                    cwd.join(&base)
+                };
+                let head_path = if std::path::Path::new(&head).is_absolute() {
+                    std::path::PathBuf::from(&head)
+                } else {
+                    cwd.join(&head)
+                };
+                let base_raw = std::fs::read_to_string(&base_path)
+                    .map_err(|e| format!("Failed to read {}: {e}", base_path.display()))?;
+                let head_raw = std::fs::read_to_string(&head_path)
+                    .map_err(|e| format!("Failed to read {}: {e}", head_path.display()))?;
+                crate::receipt::diff_receipts_json(&base_raw, &head_raw)?
+            } else {
+                let rel =
+                    arg_str(args, "receipt").unwrap_or_else(|| ".ohmyrust/receipt.json".to_owned());
+                let path = if std::path::Path::new(&rel).is_absolute() {
+                    std::path::PathBuf::from(&rel)
+                } else {
+                    cwd.join(&rel)
+                };
+                let raw = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+                crate::json::parse_json(&raw)
+                    .map_err(|e| format!("Invalid receipt JSON in {}: {e}", path.display()))?
+            }
+        }
         other => return Err(format!("Unknown tool: {other}")),
     };
 
@@ -455,7 +514,11 @@ pub fn handle_mcp_request(line: &str) -> Option<String> {
     };
 
     let id = obj.get("id").cloned().unwrap_or(JsonValue::Null);
-    let method = obj.get("method").and_then(JsonValue::as_str).unwrap_or("");
+    let Some(method) = obj.get("method").and_then(JsonValue::as_str) else {
+        return Some(
+            json_rpc_error(id, -32600, "Invalid Request: missing 'method'").to_compact_string(),
+        );
+    };
 
     // Notifications (no id) require no response.
     if method.starts_with("notifications/") || !obj.contains_key("id") {

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::cli::OutputMode;
+use crate::cli::{ArgCursor, OutputMode};
 use crate::fs_util::resolve_cwd;
 use crate::json::JsonValue;
 
@@ -232,18 +232,13 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut cwd_arg: Option<PathBuf> = None;
     let mut mode = OutputMode::Human;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--json" {
             mode = OutputMode::Json;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd_arg = Some(PathBuf::from(&args[idx + 1]));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd_arg = Some(PathBuf::from(val));
         }
-        idx += 1;
     }
 
     let report = analyze_port(cwd_arg.as_deref());

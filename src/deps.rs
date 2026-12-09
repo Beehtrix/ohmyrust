@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cli::OutputMode;
+use crate::cli::{ArgCursor, OutputMode};
 use crate::fs_util::{probe_command, resolve_cwd, run_command_with_timeout};
 use crate::json::{JsonValue, parse_json};
 
@@ -33,6 +33,62 @@ fn strip_toml_quotes(val: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+/// Parses `Cargo.lock` and returns crates with multiple distinct versions (without spawning subprocesses).
+pub(crate) fn find_duplicate_crates(cwd: &Path) -> Vec<DuplicateCrate> {
+    let Ok(content) = fs::read_to_string(cwd.join("Cargo.lock")) else {
+        return Vec::new();
+    };
+    let mut pkg_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut in_package = false;
+    let mut current_name: Option<String> = None;
+    let mut current_version: Option<String> = None;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[package]]" {
+            if let (Some(n), Some(v)) = (current_name.take(), current_version.take()) {
+                pkg_versions.entry(n).or_default().push(v);
+            }
+            in_package = true;
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            if let (Some(n), Some(v)) = (current_name.take(), current_version.take()) {
+                pkg_versions.entry(n).or_default().push(v);
+            }
+            in_package = false;
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("name")
+            && let Some(after_eq) = rest.trim_start().strip_prefix('=')
+            && let Some(val) = strip_toml_quotes(after_eq)
+        {
+            current_name = Some(val.to_owned());
+        } else if let Some(rest) = trimmed.strip_prefix("version")
+            && let Some(after_eq) = rest.trim_start().strip_prefix('=')
+            && let Some(val) = strip_toml_quotes(after_eq)
+        {
+            current_version = Some(val.to_owned());
+        }
+    }
+    if let (Some(n), Some(v)) = (current_name.take(), current_version.take()) {
+        pkg_versions.entry(n).or_default().push(v);
+    }
+
+    let mut duplicates = Vec::new();
+    for (name, mut versions) in pkg_versions {
+        versions.sort();
+        versions.dedup();
+        if versions.len() > 1 {
+            duplicates.push(DuplicateCrate { name, versions });
+        }
+    }
+    duplicates
 }
 
 pub fn analyze_deps(cwd_opt: Option<&Path>) -> DepsReport {
@@ -209,18 +265,13 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut cwd_arg: Option<PathBuf> = None;
     let mut mode = OutputMode::Human;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--json" {
             mode = OutputMode::Json;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd_arg = Some(PathBuf::from(&args[idx + 1]));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd_arg = Some(PathBuf::from(val));
         }
-        idx += 1;
     }
 
     let report = analyze_deps(cwd_arg.as_deref());
