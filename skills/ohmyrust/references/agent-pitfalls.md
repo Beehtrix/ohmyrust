@@ -32,3 +32,10 @@ AI coding agents often write Rust that compiles on the third retry by brute-forc
 
 - **Pitfall:** Writing tests that only exercise the happy path, leaving error branches untested.
 - **Rule:** Run `cargo llvm-cov --json` to inspect uncovered lines and write targeted tests. For critical state machines or parsers, run `cargo mutants` to verify tests actually catch logic inversions.
+
+## 6. Boundary Audit & Receipt Discipline (Anneal-Inspired)
+
+- **Pitfall:** Treating passing `gate` or `// SAFETY:` comments at face value when `unsafe`, FFI (`extern "C"`), `asm!`, `--skip`, or rule waivers are present.
+- **Rule:**
+  - Run `ohmyrust gate --receipt` and inspect `.ohmyrust/receipt.json` with `ohmyrust inspect` (or `ohmyrust inspect --diff <base> <head>`).
+  - If `receipt.tainted` is `true` or `unsafe` / `ffi_extern` / `inline_asm` > 0, treat `// SAFETY:` comments as untrusted claims and verify preconditions/invariants in a fresh read-only subagent without conversation history.

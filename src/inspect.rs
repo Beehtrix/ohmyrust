@@ -1,0 +1,140 @@
+use std::fs;
+use std::path::PathBuf;
+
+use crate::cli::{ArgCursor, OutputMode};
+use crate::fs_util::sanitize_terminal_text;
+use crate::json::{JsonValue, parse_json};
+use crate::receipt::diff_receipts_json;
+
+fn str_field<'a>(obj: &'a JsonValue, key: &str) -> Option<&'a str> {
+    obj.as_object()?.get(key)?.as_str()
+}
+
+fn bool_field(obj: &JsonValue, key: &str) -> Option<bool> {
+    match obj.as_object()?.get(key)? {
+        JsonValue::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+fn int_field(obj: &JsonValue, key: &str) -> Option<i64> {
+    match obj.as_object()?.get(key)? {
+        JsonValue::Integer(i) => Some(*i),
+        _ => None,
+    }
+}
+
+fn format_human_receipt(val: &JsonValue) -> String {
+    let mut lines = Vec::new();
+    let tainted = bool_field(val, "tainted").unwrap_or(false);
+    let badge = if tainted { "TAINTED" } else { "UNTAINTED" };
+    let git_head = str_field(val, "git_head").unwrap_or("-");
+    let lock_hash = str_field(val, "cargo_lock_hash").unwrap_or("-");
+    lines.push(format!(
+        "ohmyrust receipt — {badge} (git: {}, lock: {})",
+        sanitize_terminal_text(git_head),
+        sanitize_terminal_text(lock_hash)
+    ));
+    if let Some(rustc) = str_field(val, "rustc_version") {
+        lines.push(format!("  rustc: {}", sanitize_terminal_text(rustc)));
+    }
+    if let Some(taint_arr) = val
+        .as_object()
+        .and_then(|o| o.get("taint_reasons"))
+        .and_then(JsonValue::as_array)
+        && !taint_arr.is_empty()
+    {
+        lines.push("  taint_reasons:".to_owned());
+        for item in taint_arr {
+            if let Some(s) = item.as_str() {
+                lines.push(format!("    - {}", sanitize_terminal_text(s)));
+            }
+        }
+    }
+    if let Some(assumptions) = val.as_object().and_then(|o| o.get("assumptions")) {
+        lines.push(format!(
+            "  assumptions: waived={}, allow_attrs={}, unsafe={}, ffi_extern={}, inline_asm={}, unsafe_verify={}",
+            int_field(assumptions, "waived_count").unwrap_or(0),
+            int_field(assumptions, "allow_attributes_count").unwrap_or(0),
+            int_field(assumptions, "unsafe_blocks_count").unwrap_or(0),
+            int_field(assumptions, "ffi_extern_count").unwrap_or(0),
+            int_field(assumptions, "inline_asm_count").unwrap_or(0),
+            sanitize_terminal_text(str_field(assumptions, "unsafe_verification").unwrap_or("-")),
+        ));
+    }
+    lines.join("\n")
+}
+
+pub fn run_cli(args: &[String]) -> i32 {
+    let mut mode = OutputMode::Human;
+    let mut diff_paths: Vec<PathBuf> = Vec::new();
+    let mut receipt_path: Option<PathBuf> = None;
+    let mut diff_mode = false;
+
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
+        if arg == "--json" {
+            mode = OutputMode::Json;
+        } else if arg == "--diff" {
+            diff_mode = true;
+        } else if diff_mode && diff_paths.len() < 2 && !arg.starts_with('-') {
+            diff_paths.push(PathBuf::from(arg));
+        } else if receipt_path.is_none() && !arg.starts_with('-') {
+            receipt_path = Some(PathBuf::from(arg));
+        }
+    }
+
+    if diff_mode {
+        if diff_paths.len() != 2 {
+            eprintln!("Usage: ohmyrust inspect --diff <base.json> <head.json> [--json]");
+            return 2;
+        }
+        let Ok(base_raw) = fs::read_to_string(&diff_paths[0]) else {
+            eprintln!("Failed to read {}", diff_paths[0].display());
+            return 2;
+        };
+        let Ok(head_raw) = fs::read_to_string(&diff_paths[1]) else {
+            eprintln!("Failed to read {}", diff_paths[1].display());
+            return 2;
+        };
+        match diff_receipts_json(&base_raw, &head_raw) {
+            Ok(diff_val) => {
+                match mode {
+                    OutputMode::Json => println!("{}", diff_val.to_pretty_string()),
+                    OutputMode::Human => {
+                        let regressed = bool_field(&diff_val, "regressed").unwrap_or(false);
+                        println!(
+                            "ohmyrust receipt diff — {}",
+                            if regressed { "REGRESSED" } else { "OK" }
+                        );
+                        println!("{}", diff_val.to_pretty_string());
+                    }
+                }
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("Error: {e}");
+                return 2;
+            }
+        }
+    }
+
+    let path = receipt_path.unwrap_or_else(|| PathBuf::from(".ohmyrust/receipt.json"));
+    let Ok(raw) = fs::read_to_string(&path) else {
+        eprintln!("Failed to read {}", path.display());
+        return 2;
+    };
+    match parse_json(&raw) {
+        Ok(val) => {
+            match mode {
+                OutputMode::Json => println!("{}", val.to_pretty_string()),
+                OutputMode::Human => println!("{}", format_human_receipt(&val)),
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("Invalid receipt JSON in {}: {e}", path.display());
+            2
+        }
+    }
+}

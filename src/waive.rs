@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::audit::RULES;
-use crate::cli::OutputMode;
+use crate::audit_anti_cheat::is_trivial_reason;
+use crate::cli::{ArgCursor, OutputMode};
 use crate::fs_util::{ensure_gitignore_entry, iso8601_now, resolve_cwd};
 use crate::json::{JsonValue, parse_json};
 
@@ -19,6 +20,12 @@ pub fn add_waiver(
     }
     if reason.trim().is_empty() {
         return Err("Waiver requires a non-empty --reason.".to_owned());
+    }
+    if is_trivial_reason(reason) {
+        return Err(
+            "Waiver --reason is too short or trivial (>= 12 chars explaining invariant/constraint required)."
+                .to_owned(),
+        );
     }
 
     let meta_dir = cwd.join(".ohmyrust");
@@ -80,30 +87,19 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut reason: Option<String> = None;
     let mut file: Option<String> = None;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--json" {
             mode = OutputMode::Json;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd = resolve_cwd(Some(Path::new(&args[idx + 1])));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd = resolve_cwd(Some(Path::new(val)));
-        } else if arg == "--reason" && idx + 1 < args.len() {
-            reason = Some(args[idx + 1].clone());
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--reason=") {
+        } else if let Some(val) = cur.match_value(arg, "--reason") {
             reason = Some(val.to_owned());
-        } else if arg == "--file" && idx + 1 < args.len() {
-            file = Some(args[idx + 1].clone());
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--file=") {
+        } else if let Some(val) = cur.match_value(arg, "--file") {
             file = Some(val.to_owned());
         } else if !arg.starts_with('-') && rule.is_none() {
-            rule = Some(arg.clone());
+            rule = Some(arg.to_owned());
         }
-        idx += 1;
     }
 
     let Some(rule_id) = rule else {

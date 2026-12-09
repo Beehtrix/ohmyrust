@@ -3,24 +3,87 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audit::{AuditOptions, Severity, run_audit};
-use crate::cli::{OutputMode, StrictMode};
-use crate::fs_util::{probe_command, resolve_cwd, run_command_with_timeout, tail_chars};
-use crate::json::JsonValue;
+use crate::cli::{ArgCursor, OutputMode, StrictMode, push_csv};
+use crate::fs_util::{
+    probe_command, resolve_cwd, run_command_with_timeout, sanitize_terminal_text, tail_chars,
+};
+use crate::json::{JsonValue, parse_json};
+use crate::receipt::{
+    VerificationReceipt, build_receipt, collect_code_metrics, write_receipt_file,
+};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateStatus {
+    Pass,
+    Fail,
+    Degraded,
+}
+
+impl GateStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Degraded => "degraded",
+        }
+    }
+}
+
+impl PartialEq<&str> for GateStatus {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct GateOverrides {
+    fmt_args: Option<Vec<String>>,
+    clippy_args: Option<Vec<String>>,
+    test_args: Option<Vec<String>>,
+}
+
+fn load_gate_overrides(cwd: &Path) -> GateOverrides {
+    let Ok(raw) = fs::read_to_string(cwd.join(".ohmyrust").join("project.json")) else {
+        return GateOverrides::default();
+    };
+    let Ok(val) = parse_json(&raw) else {
+        return GateOverrides::default();
+    };
+    let Some(obj) = val.as_object() else {
+        return GateOverrides::default();
+    };
+    let read_str_list = |key: &str| -> Option<Vec<String>> {
+        let items: Vec<String> = obj
+            .get(key)?
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+            .collect();
+        if items.is_empty() { None } else { Some(items) }
+    };
+    GateOverrides {
+        fmt_args: read_str_list("fmt_args"),
+        clippy_args: read_str_list("clippy_args"),
+        test_args: read_str_list("test_args"),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct GateOptions {
     pub cwd: PathBuf,
     pub strict: StrictMode,
     pub timeout_secs: u64,
     pub skip: Vec<String>,
     pub fail_fast: bool,
+    pub verify_unsafe: bool,
+    pub receipt_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
 pub struct GateStep {
     pub name: String,
     pub command: Option<String>,
-    pub status: String,
+    pub status: GateStatus,
     pub exit_code: Option<i32>,
     pub timed_out: Option<bool>,
     pub duration_ms: Option<u64>,
@@ -32,12 +95,13 @@ pub struct GateStep {
 
 #[derive(Debug, Clone)]
 pub struct GateReport {
-    pub status: String,
+    pub status: GateStatus,
     pub exit_code: i32,
     pub score: Option<u32>,
     pub cwd: PathBuf,
     pub error: Option<String>,
     pub gates: Vec<GateStep>,
+    pub receipt: Option<VerificationReceipt>,
 }
 
 fn run_check(name: &str, cmd: &str, args: &[&str], cwd: &Path, timeout_secs: u64) -> GateStep {
@@ -45,9 +109,9 @@ fn run_check(name: &str, cmd: &str, args: &[&str], cwd: &Path, timeout_secs: u64
     match run_command_with_timeout(cmd, args, Some(cwd), Duration::from_secs(timeout_secs)) {
         Ok(res) => {
             let status = if !res.timed_out && res.exit_code == 0 {
-                "pass"
+                GateStatus::Pass
             } else {
-                "fail"
+                GateStatus::Fail
             };
             let output = if res.timed_out {
                 Some(format!("Command timed out after {}ms", timeout_secs * 1000))
@@ -64,7 +128,7 @@ fn run_check(name: &str, cmd: &str, args: &[&str], cwd: &Path, timeout_secs: u64
             GateStep {
                 name: name.to_owned(),
                 command: Some(command_str),
-                status: status.to_owned(),
+                status,
                 exit_code: Some(res.exit_code),
                 timed_out: Some(res.timed_out),
                 duration_ms: Some(res.duration_ms),
@@ -77,7 +141,7 @@ fn run_check(name: &str, cmd: &str, args: &[&str], cwd: &Path, timeout_secs: u64
         Err(err) => GateStep {
             name: name.to_owned(),
             command: Some(command_str),
-            status: "fail".to_owned(),
+            status: GateStatus::Fail,
             exit_code: Some(1),
             timed_out: Some(false),
             duration_ms: Some(0),
@@ -93,7 +157,7 @@ fn degraded_step(name: &str, reason: &str) -> GateStep {
     GateStep {
         name: name.to_owned(),
         command: None,
-        status: "degraded".to_owned(),
+        status: GateStatus::Degraded,
         exit_code: None,
         timed_out: None,
         duration_ms: None,
@@ -109,15 +173,17 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
     let cargo_toml_path = cwd.join("Cargo.toml");
     if !cargo_toml_path.exists() {
         return GateReport {
-            status: "fail".to_owned(),
+            status: GateStatus::Fail,
             exit_code: 2,
             score: None,
             error: Some(format!("No Cargo.toml in {}", cwd.display())),
             cwd,
             gates: Vec::new(),
+            receipt: None,
         };
     }
 
+    let overrides = load_gate_overrides(&cwd);
     let is_skipped = |name: &str| opts.skip.iter().any(|s| s == name);
     let mut gates = Vec::new();
     let is_strict = opts.strict == StrictMode::Strict;
@@ -150,7 +216,11 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         gates.push(GateStep {
             name: "static_audit".to_owned(),
             command: None,
-            status: if audit_failed { "fail" } else { "pass" }.to_owned(),
+            status: if audit_failed {
+                GateStatus::Fail
+            } else {
+                GateStatus::Pass
+            },
             exit_code: None,
             timed_out: None,
             duration_ms: None,
@@ -161,28 +231,40 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         });
     }
 
-    if !is_skipped("fmt") && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail")) {
+    let has_failed = |gates: &[GateStep]| gates.iter().any(|g| g.status == GateStatus::Fail);
+
+    if !is_skipped("fmt") && !(opts.fail_fast && has_failed(&gates)) {
+        let default_fmt = ["fmt", "--check"];
+        let fmt_refs: Vec<&str> = match &overrides.fmt_args {
+            Some(v) => v.iter().map(String::as_str).collect(),
+            None => default_fmt.to_vec(),
+        };
         gates.push(run_check(
             "fmt",
             "cargo",
-            &["fmt", "--check"],
+            &fmt_refs,
             &cwd,
             opts.timeout_secs,
         ));
     }
 
-    if !is_skipped("clippy") && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail")) {
+    if !is_skipped("clippy") && !(opts.fail_fast && has_failed(&gates)) {
+        let default_clippy = [
+            "clippy",
+            "--all-targets",
+            "--all-features",
+            "--",
+            "-D",
+            "warnings",
+        ];
+        let clippy_refs: Vec<&str> = match &overrides.clippy_args {
+            Some(v) => v.iter().map(String::as_str).collect(),
+            None => default_clippy.to_vec(),
+        };
         gates.push(run_check(
             "clippy",
             "cargo",
-            &[
-                "clippy",
-                "--all-targets",
-                "--all-features",
-                "--",
-                "-D",
-                "warnings",
-            ],
+            &clippy_refs,
             &cwd,
             opts.timeout_secs,
         ));
@@ -194,8 +276,11 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         .any(|l| l.trim_start().starts_with("[workspace]") || l.trim_start().starts_with("[lib]"))
         || cwd.join("src").join("lib.rs").exists();
 
-    if !is_skipped("test") && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail")) {
-        if probe_command("cargo", &["nextest", "--version"]).is_some() {
+    if !is_skipped("test") && !(opts.fail_fast && has_failed(&gates)) {
+        if let Some(ref custom_test) = overrides.test_args {
+            let refs: Vec<&str> = custom_test.iter().map(String::as_str).collect();
+            gates.push(run_check("test", "cargo", &refs, &cwd, opts.timeout_secs));
+        } else if probe_command("cargo", &["nextest", "--version"]).is_some() {
             let nextest_step = run_check(
                 "nextest",
                 "cargo",
@@ -203,7 +288,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
                 &cwd,
                 opts.timeout_secs,
             );
-            let nextest_failed = nextest_step.status == "fail";
+            let nextest_failed = nextest_step.status == GateStatus::Fail;
             gates.push(nextest_step);
             if has_lib_or_workspace && !(opts.fail_fast && nextest_failed) {
                 gates.push(run_check(
@@ -227,7 +312,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
 
     if !is_skipped("deny")
         && cwd.join("deny.toml").exists()
-        && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail"))
+        && !(opts.fail_fast && has_failed(&gates))
     {
         if probe_command("cargo", &["deny", "--version"]).is_some() {
             gates.push(run_check(
@@ -242,7 +327,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         }
     }
 
-    if !is_skipped("machete") && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail")) {
+    if !is_skipped("machete") && !(opts.fail_fast && has_failed(&gates)) {
         if probe_command("cargo", &["machete", "--version"]).is_some() {
             gates.push(run_check(
                 "machete",
@@ -256,14 +341,73 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         }
     }
 
-    let failed = gates.iter().any(|g| g.status == "fail");
-    let degraded = gates.iter().any(|g| g.status == "degraded");
-    let status = if failed {
-        "fail"
-    } else if degraded {
-        "degraded"
+    let metrics = collect_code_metrics(&cwd);
+    let mut unsafe_verification = if metrics.unsafe_blocks_count == 0 {
+        "none (no unsafe)".to_owned()
     } else {
-        "pass"
+        "unverified".to_owned()
+    };
+
+    if opts.verify_unsafe
+        && metrics.unsafe_blocks_count > 0
+        && !is_skipped("unsafe_verify")
+        && !(opts.fail_fast && has_failed(&gates))
+    {
+        if probe_command("cargo", &["anneal", "--version"]).is_some() {
+            let step = run_check(
+                "anneal",
+                "cargo",
+                &["anneal", "verify"],
+                &cwd,
+                opts.timeout_secs,
+            );
+            if step.status == GateStatus::Pass {
+                unsafe_verification = "verified (anneal)".to_owned();
+            } else {
+                unsafe_verification = "failed (anneal)".to_owned();
+            }
+            gates.push(step);
+        } else if probe_command("cargo", &["miri", "--version"]).is_some() {
+            let step = run_check("miri", "cargo", &["miri", "test"], &cwd, opts.timeout_secs);
+            if step.status == GateStatus::Pass {
+                unsafe_verification = "verified (miri)".to_owned();
+            } else {
+                unsafe_verification = "failed (miri)".to_owned();
+            }
+            gates.push(step);
+        } else {
+            gates.push(degraded_step(
+                "unsafe_verify",
+                "neither cargo-anneal nor cargo-miri is installed",
+            ));
+        }
+    }
+
+    let receipt = build_receipt(
+        &cwd,
+        &gates,
+        &opts.skip,
+        audit_report.waived_count,
+        &metrics,
+        &unsafe_verification,
+    );
+    if let Some(ref rpath) = opts.receipt_path {
+        let resolved: std::borrow::Cow<'_, Path> = if rpath.is_absolute() {
+            std::borrow::Cow::Borrowed(rpath.as_path())
+        } else {
+            std::borrow::Cow::Owned(cwd.join(rpath))
+        };
+        let _ = write_receipt_file(&cwd, &resolved, &receipt);
+    }
+
+    let failed = has_failed(&gates);
+    let degraded = gates.iter().any(|g| g.status == GateStatus::Degraded);
+    let status = if failed {
+        GateStatus::Fail
+    } else if degraded {
+        GateStatus::Degraded
+    } else {
+        GateStatus::Pass
     };
     let exit_code = if failed || (is_strict && degraded) {
         2
@@ -272,12 +416,13 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
     };
 
     GateReport {
-        status: status.to_owned(),
+        status,
         exit_code,
         score: Some(audit_score),
         cwd,
         error: None,
         gates,
+        receipt: Some(receipt),
     }
 }
 
@@ -302,7 +447,7 @@ impl GateReport {
             .map(|g| {
                 let mut pairs = vec![
                     ("name", JsonValue::String(g.name.clone())),
-                    ("status", JsonValue::String(g.status.clone())),
+                    ("status", JsonValue::String(g.status.as_str().to_owned())),
                 ];
                 if let Some(cmd) = &g.command {
                     pairs.push(("command", JsonValue::String(cmd.clone())));
@@ -343,8 +488,8 @@ impl GateReport {
             })
             .collect();
 
-        JsonValue::from_pairs(vec![
-            ("status", JsonValue::String(self.status.clone())),
+        let mut root_pairs = vec![
+            ("status", JsonValue::String(self.status.as_str().to_owned())),
             ("exit_code", JsonValue::Integer(i64::from(self.exit_code))),
             (
                 "score",
@@ -358,7 +503,11 @@ impl GateReport {
                 JsonValue::String(self.cwd.to_string_lossy().into_owned()),
             ),
             ("gates", JsonValue::Array(gates_json)),
-        ])
+        ];
+        if let Some(ref receipt) = self.receipt {
+            root_pairs.push(("receipt", receipt.to_json()));
+        }
+        JsonValue::from_pairs(root_pairs)
     }
 }
 
@@ -369,50 +518,36 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut timeout_secs = 120_u64;
     let mut skip = Vec::new();
     let mut fail_fast = false;
+    let mut verify_unsafe = false;
+    let mut receipt_path: Option<PathBuf> = None;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--json" {
             mode = OutputMode::Json;
         } else if arg == "--strict" {
             strict = StrictMode::Strict;
         } else if arg == "--fail-fast" {
             fail_fast = true;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd = resolve_cwd(Some(Path::new(&args[idx + 1])));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if arg == "--verify-unsafe" {
+            verify_unsafe = true;
+        } else if arg == "--receipt" {
+            let val = cur
+                .take_optional_positional()
+                .unwrap_or(".ohmyrust/receipt.json");
+            receipt_path = Some(PathBuf::from(val));
+        } else if let Some(val) = arg.strip_prefix("--receipt=") {
+            receipt_path = Some(PathBuf::from(val));
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd = resolve_cwd(Some(Path::new(val)));
-        } else if arg == "--timeout" && idx + 1 < args.len() {
-            if let Ok(sec) = args[idx + 1].parse::<u64>()
-                && sec > 0
-            {
-                timeout_secs = sec;
-            }
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--timeout=")
+        } else if let Some(val) = cur.match_value(arg, "--timeout")
             && let Ok(sec) = val.parse::<u64>()
             && sec > 0
         {
             timeout_secs = sec;
-        } else if arg == "--skip" && idx + 1 < args.len() {
-            for part in args[idx + 1].split(',') {
-                let t = part.trim();
-                if !t.is_empty() {
-                    skip.push(t.to_owned());
-                }
-            }
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--skip=") {
-            for part in val.split(',') {
-                let t = part.trim();
-                if !t.is_empty() {
-                    skip.push(t.to_owned());
-                }
-            }
+        } else if let Some(val) = cur.match_value(arg, "--skip") {
+            push_csv(&mut skip, val);
         }
-        idx += 1;
     }
 
     let report = run_gate(&GateOptions {
@@ -421,6 +556,8 @@ pub fn run_cli(args: &[String]) -> i32 {
         timeout_secs,
         skip,
         fail_fast,
+        verify_unsafe,
+        receipt_path,
     });
 
     match mode {
@@ -431,7 +568,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             } else {
                 println!(
                     "ohmyrust gate — {} ({})",
-                    report.status.to_uppercase(),
+                    report.status.as_str().to_uppercase(),
                     report.cwd.display()
                 );
                 for g in &report.gates {
@@ -442,12 +579,24 @@ pub fn run_cli(args: &[String]) -> i32 {
                     } else {
                         String::new()
                     };
-                    println!("  - {}: {}{extra}", g.name, g.status.to_uppercase());
+                    println!(
+                        "  - {}: {}{extra}",
+                        g.name,
+                        g.status.as_str().to_uppercase()
+                    );
                     if let Some(out) = &g.output
                         && !out.is_empty()
                     {
-                        println!("{out}");
+                        println!("{}", sanitize_terminal_text(out));
                     }
+                }
+                if let Some(ref receipt) = report.receipt
+                    && receipt.tainted
+                {
+                    println!(
+                        "  [TAINTED RECEIPT] {}",
+                        sanitize_terminal_text(&receipt.taint_reasons.join("; "))
+                    );
                 }
             }
         }

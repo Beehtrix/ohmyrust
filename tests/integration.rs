@@ -20,7 +20,7 @@ use ohmyrust::waive::add_waiver;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[allow(clippy::expect_used, reason = "test helper")]
+#[allow(clippy::expect_used, reason = "integration test temp_dir helper")]
 fn temp_dir(prefix: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -299,7 +299,7 @@ mod tests {
     });
 
     assert_eq!(report.exit_code, 2);
-    assert_eq!(RULES.len(), 20);
+    assert_eq!(RULES.len(), 24);
 
     let rules_hit: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
     for expected in [
@@ -420,6 +420,7 @@ fn gate_fails_without_cargo_toml_and_passes_on_real_zero_dep_binary() {
         timeout_secs: 30,
         skip: Vec::new(),
         fail_fast: false,
+        ..Default::default()
     });
     assert_eq!(missing.exit_code, 2);
 
@@ -442,6 +443,7 @@ fn gate_fails_without_cargo_toml_and_passes_on_real_zero_dep_binary() {
         timeout_secs: 60,
         skip: vec!["machete".to_owned()],
         fail_fast: false,
+        ..Default::default()
     });
     assert_eq!(
         pass_report.exit_code, 0,
@@ -822,6 +824,7 @@ fn gate_fail_fast_stops_after_static_audit_failure() {
         timeout_secs: 30,
         skip: Vec::new(),
         fail_fast: true,
+        ..Default::default()
     });
     assert_eq!(report.exit_code, 2);
     assert_eq!(report.gates.len(), 1);
@@ -993,4 +996,145 @@ async fn async_test_exempt() {
     )
     .expect("fail call response");
     assert!(fail_call.contains("\"isError\":true"));
+}
+
+#[test]
+fn anneal_inspired_anti_cheat_and_receipt_work() {
+    let tmp = TempGuard(temp_dir("anneal-anti-cheat"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"anneal-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/main.rs"),
+        "#![allow(clippy::all)]\n\
+         fn main() {\n\
+             // ohmyrust:allow PROD_UNWRAP reason=\"ok\"\n\
+             let _ = Some(1).unwrap();\n\
+             // SAFETY: ok\n\
+             unsafe { let _x = 1_i32; }\n\
+             // SAFETY: value is initialized locally on stack\n\
+             // PRE: x is valid\n\
+             unsafe { let _y = 2_i32; }\n\
+         }\n",
+    )
+    .expect("write main.rs");
+
+    let audit_report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    let rules: Vec<&str> = audit_report
+        .findings
+        .iter()
+        .map(|f| f.rule.as_str())
+        .collect();
+    assert!(rules.contains(&"BROAD_ALLOW_SUPPRESSION"), "{rules:?}");
+    assert!(rules.contains(&"TRIVIAL_WAIVER_REASON"), "{rules:?}");
+    assert!(rules.contains(&"WEAK_SAFETY_COMMENT"), "{rules:?}");
+    // Trivial inline waiver must NOT suppress PROD_UNWRAP.
+    assert!(rules.contains(&"PROD_UNWRAP"), "{rules:?}");
+    assert_eq!(audit_report.waived_count, 0);
+
+    // add_waiver must reject trivial reasons.
+    let err = add_waiver(&tmp.0, "PROD_UNWRAP", "ok", None).expect_err("reject trivial");
+    assert!(err.contains("trivial"), "{err}");
+
+    // Gate generates and writes a receipt with assumptions + unsafe metrics.
+    let receipt_rel = PathBuf::from(".ohmyrust/receipt.json");
+    let gate_report = run_gate(&GateOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        timeout_secs: 30,
+        skip: vec![
+            "fmt".to_owned(),
+            "clippy".to_owned(),
+            "test".to_owned(),
+            "machete".to_owned(),
+        ],
+        fail_fast: false,
+        verify_unsafe: false,
+        receipt_path: Some(receipt_rel.clone()),
+    });
+    let receipt = gate_report.receipt.as_ref().expect("receipt present");
+    assert_eq!(receipt.unsafe_blocks_count, 2);
+    assert_eq!(receipt.unsafe_contract_tags_count, 1);
+    assert_eq!(receipt.allow_attributes_count, 1);
+    assert_eq!(receipt.unsafe_verification, "unverified");
+    assert!(receipt.tainted);
+    assert!(tmp.0.join(receipt_rel).exists());
+
+    // Sanitizer strips ANSI CSI/OSC and bidi overrides.
+    let spoofed = "\x1b[31mred\x1b[0m\u{202E}evil\r";
+    assert_eq!(
+        ohmyrust::fs_util::sanitize_terminal_text(spoofed),
+        "redevil "
+    );
+
+    // OVERFLOW_CHECKS_DISABLED in Cargo.toml is flagged.
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"anneal-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[profile.release]\noverflow-checks = false\n",
+    )
+    .expect("write Cargo.toml with overflow-checks=false");
+    let oc_report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: vec!["OVERFLOW_CHECKS_DISABLED".to_owned()],
+        changed_only: false,
+    });
+    assert_eq!(oc_report.warnings, 1);
+
+    // Receipt diff detects regression when unsafe_blocks_count increases.
+    let base_json = receipt.to_json().to_pretty_string();
+    let mut head_receipt = receipt.clone();
+    head_receipt.unsafe_blocks_count += 1;
+    let head_json = head_receipt.to_json().to_pretty_string();
+    let diff = ohmyrust::receipt::diff_receipts_json(&base_json, &head_json).expect("diff");
+    let diff_obj = diff.as_object().expect("obj");
+    assert_eq!(
+        diff_obj.get("regressed"),
+        Some(&ohmyrust::json::JsonValue::Bool(true))
+    );
+    assert_eq!(
+        diff_obj.get("unsafe_blocks_delta"),
+        Some(&ohmyrust::json::JsonValue::Integer(1))
+    );
+
+    // Custom gate overrides in .ohmyrust/project.json are honored.
+    fs::create_dir_all(tmp.0.join(".ohmyrust")).expect("mkdir .ohmyrust");
+    fs::write(
+        tmp.0.join(".ohmyrust/project.json"),
+        "{\"clippy_args\": [\"clippy\", \"--no-default-features\"]}\n",
+    )
+    .expect("write project.json");
+    let custom_gate = run_gate(&GateOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        timeout_secs: 30,
+        skip: vec![
+            "static_audit".to_owned(),
+            "fmt".to_owned(),
+            "test".to_owned(),
+            "machete".to_owned(),
+        ],
+        fail_fast: false,
+        verify_unsafe: false,
+        receipt_path: None,
+    });
+    let clippy_step = custom_gate
+        .gates
+        .iter()
+        .find(|g| g.name == "clippy")
+        .expect("clippy step");
+    assert_eq!(
+        clippy_step.command.as_deref(),
+        Some("cargo clippy --no-default-features")
+    );
 }

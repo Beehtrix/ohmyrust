@@ -257,6 +257,54 @@ pub fn head_chars(s: &str, max_chars: usize) -> String {
     s.trim().chars().take(max_chars).collect()
 }
 
+/// Strips ANSI CSI/OSC escapes, carriage returns, and Unicode bidi/format spoofing controls.
+pub fn sanitize_terminal_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.peek() == Some(&'\\')) {
+                            if c == '\x1b' {
+                                chars.next();
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\r' {
+            out.push(' ');
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        ) {
+            continue;
+        }
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub fn has_gitignore_entry(content: &str, entry: &str) -> bool {
     let bare = entry.trim_end_matches('/');
     content.lines().any(|line| {

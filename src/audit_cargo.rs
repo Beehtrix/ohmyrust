@@ -151,6 +151,26 @@ pub const RULES: &[RuleDef] = &[
         severity: Severity::Warn,
         summary: "openssl/openssl-sys dependency in Cargo.toml; prefer pure-Rust rustls",
     },
+    RuleDef {
+        id: "BROAD_ALLOW_SUPPRESSION",
+        severity: Severity::Error,
+        summary: "Overly broad #![allow(...)] or allow(clippy::all/warnings) suppression",
+    },
+    RuleDef {
+        id: "TRIVIAL_WAIVER_REASON",
+        severity: Severity::Error,
+        summary: "Waiver or #[allow]/#[expect] reason is trivial or placeholder (<12 chars)",
+    },
+    RuleDef {
+        id: "WEAK_SAFETY_COMMENT",
+        severity: Severity::Warn,
+        summary: "// SAFETY: comment is too vague; state preconditions/invariants",
+    },
+    RuleDef {
+        id: "OVERFLOW_CHECKS_DISABLED",
+        severity: Severity::Warn,
+        summary: "overflow-checks = false in Cargo.toml profile disables integer overflow checks",
+    },
 ];
 
 pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> {
@@ -246,6 +266,18 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     file: rel.clone(),
                     line: start_line,
                     message: "Prefer pure-Rust rustls over openssl/openssl-sys to avoid C toolchain & ABI issues.".to_owned(),
+                });
+            }
+            if block.contains("overflow-checks")
+                && block.contains('=')
+                && contains_word(&block, "false")
+            {
+                findings.push(Finding {
+                    rule: "OVERFLOW_CHECKS_DISABLED".to_owned(),
+                    severity: Severity::Warn,
+                    file: rel.clone(),
+                    line: start_line,
+                    message: "overflow-checks = false disables runtime integer overflow checks; keep enabled or document invariant.".to_owned(),
                 });
             }
             idx += 1;

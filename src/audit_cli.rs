@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use crate::audit::{AuditOptions, AuditReport, RULES, Severity, run_audit};
-use crate::cli::StrictMode;
-use crate::fs_util::resolve_cwd;
+use crate::cli::{ArgCursor, StrictMode, push_csv};
+use crate::fs_util::{resolve_cwd, sanitize_terminal_text};
 use crate::json::JsonValue;
 
 impl AuditReport {
@@ -152,15 +152,6 @@ fn to_sarif(report: &AuditReport) -> JsonValue {
     ])
 }
 
-fn push_csv(target: &mut Vec<String>, csv: &str) {
-    for part in csv.split(',') {
-        let t = part.trim();
-        if !t.is_empty() {
-            target.push(t.to_owned());
-        }
-    }
-}
-
 pub fn run_cli(args: &[String]) -> i32 {
     let mut cwd = resolve_cwd(None);
     let mut format = AuditFormat::Human;
@@ -171,58 +162,34 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut rules_filter = Vec::new();
     let mut changed_only = false;
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
+    let mut cur = ArgCursor::new(args);
+    while let Some(arg) = cur.next_arg() {
         if arg == "--json" {
             format = AuditFormat::Json;
-        } else if arg == "--format" && idx + 1 < args.len() {
-            format = match args[idx + 1].as_str() {
-                "json" => AuditFormat::Json,
-                "github" => AuditFormat::Github,
-                "sarif" => AuditFormat::Sarif,
-                _ => AuditFormat::Human,
-            };
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--format=") {
-            format = match val {
-                "json" => AuditFormat::Json,
-                "github" => AuditFormat::Github,
-                "sarif" => AuditFormat::Sarif,
-                _ => AuditFormat::Human,
-            };
-        } else if arg == "--min-score" && idx + 1 < args.len() {
-            if let Ok(s) = args[idx + 1].parse::<u32>() {
-                min_score = Some(s.min(100));
-            }
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--min-score=")
-            && let Ok(s) = val.parse::<u32>()
-        {
-            min_score = Some(s.min(100));
         } else if arg == "--strict" {
             strict = StrictMode::Strict;
         } else if arg == "--changed" {
             changed_only = true;
         } else if arg == "--list-rules" {
             list_rules = true;
-        } else if arg == "--cwd" && idx + 1 < args.len() {
-            cwd = resolve_cwd(Some(Path::new(&args[idx + 1])));
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+        } else if let Some(val) = cur.match_value(arg, "--format") {
+            format = match val {
+                "json" => AuditFormat::Json,
+                "github" => AuditFormat::Github,
+                "sarif" => AuditFormat::Sarif,
+                _ => AuditFormat::Human,
+            };
+        } else if let Some(val) = cur.match_value(arg, "--min-score")
+            && let Ok(s) = val.parse::<u32>()
+        {
+            min_score = Some(s.min(100));
+        } else if let Some(val) = cur.match_value(arg, "--cwd") {
             cwd = resolve_cwd(Some(Path::new(val)));
-        } else if arg == "--exclude" && idx + 1 < args.len() {
-            push_csv(&mut exclude, &args[idx + 1]);
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--exclude=") {
+        } else if let Some(val) = cur.match_value(arg, "--exclude") {
             push_csv(&mut exclude, val);
-        } else if arg == "--rule" && idx + 1 < args.len() {
-            push_csv(&mut rules_filter, &args[idx + 1]);
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--rule=") {
+        } else if let Some(val) = cur.match_value(arg, "--rule") {
             push_csv(&mut rules_filter, val);
         }
-        idx += 1;
     }
 
     if list_rules {
@@ -296,10 +263,10 @@ pub fn run_cli(args: &[String]) -> i32 {
                 println!(
                     "  [{}] {}:{} ({}) {}",
                     f.severity.as_str().to_uppercase(),
-                    f.file,
+                    sanitize_terminal_text(&f.file),
                     f.line,
                     f.rule,
-                    f.message
+                    sanitize_terminal_text(&f.message)
                 );
             }
         }

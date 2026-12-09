@@ -28,6 +28,7 @@ fn main() -> ExitCode {
         "port" => ohmyrust::port::run_cli(&args[1..]),
         "clean" => ohmyrust::clean::run_cli(&args[1..]),
         "gate" => ohmyrust::gate::run_cli(&args[1..]),
+        "inspect" => ohmyrust::inspect::run_cli(&args[1..]),
         "mcp" => ohmyrust::mcp::run_cli(&args[1..]),
         other => {
             eprintln!("Unknown command '{other}'. Run 'ohmyrust --help'.");

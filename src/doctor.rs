@@ -377,6 +377,14 @@ pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
                     "cargo_semver_checks",
                     ToolStatus::from_probe(probe_command("cargo", &["semver-checks", "--version"])),
                 ),
+                (
+                    "cargo_miri",
+                    ToolStatus::from_probe(probe_command("cargo", &["miri", "--version"])),
+                ),
+                (
+                    "cargo_anneal",
+                    ToolStatus::from_probe(probe_command("cargo", &["anneal", "--version"])),
+                ),
             ],
         ),
         (

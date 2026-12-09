@@ -1,14 +1,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
+use crate::audit_anti_cheat::{
+    check_broad_allow, check_trivial_attr_reason, collect_changed_rel_paths,
+    extract_reason_literal, has_inline_waiver, inspect_safety_comment, is_trivial_reason,
+};
 use crate::audit_cargo::{audit_cargo_tomls, has_unbounded_channel, is_waived, load_waivers};
 use crate::audit_strip::{
     contains_word, contains_word_at_start, count_clone_calls, has_hardcoded_secret, has_macro_call,
     has_method_call, is_ident_byte, strip_comments_and_strings,
 };
 use crate::cli::StrictMode;
-use crate::fs_util::{resolve_cwd, run_command_with_timeout};
+use crate::fs_util::resolve_cwd;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -290,51 +293,6 @@ fn is_silent_error_drop(code: &str) -> bool {
     })
 }
 
-fn has_inline_waiver_on_line(line: &str, rule: &str) -> bool {
-    let Some(pos) = line.find("ohmyrust:allow") else {
-        return false;
-    };
-    let rest = &line[pos + "ohmyrust:allow".len()..];
-    contains_word(rest, rule) && (rest.contains("reason=") || rest.contains("reason ="))
-}
-
-fn has_inline_waiver(lines: &[&str], line_idx: usize, rule: &str) -> bool {
-    let on_same = lines
-        .get(line_idx)
-        .is_some_and(|l| has_inline_waiver_on_line(l, rule));
-    let on_prev = line_idx
-        .checked_sub(1)
-        .and_then(|i| lines.get(i))
-        .is_some_and(|l| has_inline_waiver_on_line(l, rule));
-    on_same || on_prev
-}
-
-fn collect_changed_rel_paths(cwd: &Path) -> Option<Vec<String>> {
-    let res = run_command_with_timeout(
-        "git",
-        &["status", "--porcelain", "--untracked-files=all", "--", "."],
-        Some(cwd),
-        Duration::from_secs(5),
-    )
-    .ok()?;
-    if res.exit_code != 0 {
-        return None;
-    }
-    let mut paths = Vec::new();
-    for line in res.stdout.lines() {
-        if line.len() < 4 {
-            continue;
-        }
-        let raw = line[3..].trim();
-        let target = raw.rsplit(" -> ").next().unwrap_or(raw).trim();
-        let cleaned = target.trim_matches('"').replace('\\', "/");
-        if !cleaned.is_empty() {
-            paths.push(cleaned);
-        }
-    }
-    Some(paths)
-}
-
 pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
     audit_file_with_inline(file_path, rel_path).0
 }
@@ -390,6 +348,22 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> Vec<Finding> {
                 line: line_num,
                 message: "Potential hardcoded secret/private key detected; load from environment or secret manager.".to_owned(),
             });
+        }
+        if let Some(pos) = raw_line.find("ohmyrust:allow") {
+            let rest = &raw_line[pos + "ohmyrust:allow".len()..];
+            if let Some(reason) = extract_reason_literal(rest)
+                && is_trivial_reason(reason)
+            {
+                findings.push(Finding {
+                    rule: "TRIVIAL_WAIVER_REASON".to_owned(),
+                    severity: Severity::Error,
+                    file: rel_path.to_owned(),
+                    line: line_num,
+                    message: format!(
+                        "Inline waiver reason \"{reason}\" is trivial; explain the invariant or constraint (>= 12 chars)."
+                    ),
+                });
+            }
         }
         if code_trimmed.is_empty() {
             continue;
@@ -493,9 +467,19 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> Vec<Finding> {
                     line: line_num,
                     message: "unsafe block/fn missing preceding // SAFETY: comment.".to_owned(),
                 });
+            } else if let (Some(weak_finding), _) =
+                inspect_safety_comment(lines, idx, rel_path, line_num)
+            {
+                findings.push(weak_finding);
             }
         }
 
+        if let Some(f) = check_broad_allow(trimmed, rel_path, line_num) {
+            findings.push(f);
+        }
+        if let Some(f) = check_trivial_attr_reason(trimmed, rel_path, line_num) {
+            findings.push(f);
+        }
         if (trimmed.starts_with("#[allow(") || trimmed.starts_with("#![allow("))
             && trimmed.contains(")]")
             && !trimmed.contains("reason =")

@@ -369,12 +369,19 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
             } else {
                 StrictMode::Normal
             };
+            let receipt_path = if arg_bool(args, "receipt").unwrap_or(false) {
+                Some(std::path::PathBuf::from(".ohmyrust/receipt.json"))
+            } else {
+                None
+            };
             run_gate(&GateOptions {
                 cwd,
                 strict,
                 timeout_secs: 120,
                 skip: arg_str_list(args, "skip"),
                 fail_fast: arg_bool(args, "fail_fast").unwrap_or(false),
+                verify_unsafe: arg_bool(args, "verify_unsafe").unwrap_or(false),
+                receipt_path,
             })
             .to_json()
         }
