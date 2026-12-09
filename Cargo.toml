@@ -24,7 +24,6 @@ missing_debug_implementations = "warn"
 [lints.clippy]
 # Safety & explicitness
 undocumented_unsafe_blocks = "deny"
-allow_attributes = "warn"
 allow_attributes_without_reason = "deny"
 redundant_clone = "warn"
 

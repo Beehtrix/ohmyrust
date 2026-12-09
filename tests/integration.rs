@@ -20,7 +20,7 @@ use ohmyrust::waive::add_waiver;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[expect(clippy::expect_used, reason = "integration test temp_dir helper")]
+#[allow(clippy::expect_used, reason = "integration test temp_dir helper")]
 fn temp_dir(prefix: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
