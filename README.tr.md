@@ -220,6 +220,40 @@ ohmyrust/
 cargo test
 ```
 
+---
+
+## Benchmark'lar
+
+Linux üzerinde `ohmyrust` (`v0.4.0`, warm `rustc` cache) ile ölçülen gerçek değerler:
+
+### 1. Sıfır Derlemeli Statik Tarama Ölçeklenmesi
+
+| Kod Tabanı | Dosya | Taranan Satır | `ohmyrust audit` Süresi | Hız |
+|---|---:|---:|---:|---:|
+| `ohmyrust` | 27 | 10.763 | **10.7 ms** | ~1.01M satır/sn |
+| `google/anneal` (`cargo-anneal` crate) | 15 | 31.265 | **51.0 ms** | ~613K satır/sn |
+| `google/anneal` (tam workspace) | 1.056 | 667.964 | **368.6 ms** | ~1.81M satır/sn |
+
+### 2. Skillsiz vs. `ohmyrust` ile (AI-Üretimi Rust Hata Korpusu)
+
+Derlemeden geçen ama tipik AI ajan hataları içeren (`#![allow(clippy::all)]`, hardcoded `ghp_...` token, `bool` parametre, `async fn` içinde `std::sync::Mutex`, `reason="fix"` inline waiver, `.unwrap()`, `let _ = std::fs::write(...)`, zayıf `// SAFETY: ok`, `overflow-checks = false`) bir projede:
+
+| Metrik | Skillsiz (`cargo check` + varsayılan `clippy`) | `ohmyrust` ile (`audit` + `gate --receipt`) |
+|---|---|---|
+| **Exit Code** | `0` (sessizce geçer) | `2` (bloklar) |
+| **Süre** | `290.8 ms` (`check`) / `242.8 ms` (`clippy`) | **2.1 ms** (`audit`) |
+| **Yakalanan Sorun** | **0 / 11** | **11 / 11** (6 error, 5 warning, skor `0/100`) |
+| **TCB Makbuzu** | Yok | `receipt.tainted = true` |
+
+Genişletilmiş 19 kurallı korpusta (`transmute`, `Box<dyn Error>`, `openssl-sys`, pinsiz `git` dep, `"*"` sürüm, `lib.rs` içinde `println!`, `panic!`, `dbg!`) `ohmyrust audit` **19 / 19** kural kategorisini **2.2 ms** içinde yakaladı.
+
+### 3. Araç Zinciri ve Makbuz Süreleri
+
+| İşlem | Süre | Not |
+|---|---:|---|
+| `ohmyrust inspect --diff` | **2.4 ms** | İki makbuz arası varsayım/taint regresyonu yakalar |
+| `ohmyrust doctor --json` | **1,008.2 ms** | 31 Rust/ekosistem aracını paralel tarar |
+| `cargo test --quiet` (warm) | **1,807.8 ms** | Tüm unit + entegrasyon test paketi |
 
 ---
 

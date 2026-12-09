@@ -9,6 +9,7 @@
   <a href="#install"><strong>Install</strong></a> ·
   <a href="#tool-matrix"><strong>Tool Matrix</strong></a> ·
   <a href="#standalone-cli-tools-zero-ai-required"><strong>CLI Tools</strong></a> ·
+  <a href="#benchmarks"><strong>Benchmarks</strong></a> ·
   <a href="#hard-invariants"><strong>Invariants</strong></a> ·
   <a href="#repository-layout"><strong>Layout</strong></a>
 </p>
@@ -222,6 +223,40 @@ ohmyrust/
 cargo test
 ```
 
+---
+
+## Benchmarks
+
+Measured locally with `ohmyrust` (`v0.4.0`) on Linux (`rustc` warm cache):
+
+### 1. Zero-Compile Static Scan Scaling
+
+| Codebase | Files | Lines Scanned | `ohmyrust audit` Time | Throughput |
+|---|---:|---:|---:|---:|
+| `ohmyrust` | 27 | 10,763 | **10.7 ms** | ~1.01M lines/sec |
+| `google/anneal` (`cargo-anneal` crate) | 15 | 31,265 | **51.0 ms** | ~613K lines/sec |
+| `google/anneal` (full workspace) | 1,056 | 667,964 | **368.6 ms** | ~1.81M lines/sec |
+
+### 2. Without `ohmyrust` vs. With `ohmyrust` (AI-Generated Rust Pitfall Corpus)
+
+On a compiling Rust project containing typical AI-agent mistakes (`#![allow(clippy::all)]`, hardcoded `ghp_...` token, `bool` flag, `std::sync::Mutex` in `async fn`, `.unwrap()` with trivial `reason="fix"`, `let _ = std::fs::write(...)`, vague `// SAFETY: ok`, `overflow-checks = false`):
+
+| Metric | Without `ohmyrust` (`cargo check` + default `clippy`) | With `ohmyrust` (`audit` + `gate --receipt`) |
+|---|---|---|
+| **Exit Code** | `0` (passes silently) | `2` (blocked) |
+| **Latency** | `290.8 ms` (`check`) / `242.8 ms` (`clippy`) | **2.1 ms** (`audit`) |
+| **Issues Caught** | **0 / 11** | **11 / 11** (6 errors, 5 warnings, score `0/100`) |
+| **TCB Receipt** | None | `receipt.tainted = true` |
+
+On an expanded 19-rule corpus (`transmute`, `Box<dyn Error>`, `openssl-sys`, unpinned `git` dep, wildcard `"*"` dep, `println!` in `lib.rs`, `panic!`, `dbg!`), `ohmyrust audit` caught **19 / 19** rule categories in **2.2 ms**.
+
+### 3. Toolchain & Receipt Operations
+
+| Operation | Latency | Notes |
+|---|---:|---|
+| `ohmyrust inspect --diff` | **2.4 ms** | Detects assumption/taint regressions between two receipts |
+| `ohmyrust doctor --json` | **1,008.2 ms** | Probes 31 Rust/ecosystem tools in parallel |
+| `cargo test --quiet` (warm) | **1,807.8 ms** | Full unit + integration test suite |
 
 ---
 
