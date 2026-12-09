@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ohmyrust: Pure-Rust AI-Agent Toolkit and MCP Server</title>
-  <meta name="description" content="Zero-dependency Rust CLI, 18-rule static analyzer, project scaffolder, and stdio MCP server for AI coding agents.">
+  <meta name="description" content="Zero-dependency Rust CLI, 24-rule static analyzer, project scaffolder, TCB receipt inspector, and stdio MCP server for AI coding agents.">
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1000,7 +1000,7 @@
         <div class="nav-box">
           <a class="nav-brand" href="#top" aria-label="ohmyrust home">
             <img src="logo.png" alt="ohmyrust">
-            <span class="nav-badge">v0.2.1</span>
+            <span class="nav-badge">v0.4.1</span>
           </a>
           <button class="nav-menu-btn" id="menu-btn" type="button" aria-label="Toggle navigation" aria-expanded="false">
             <span class="nav-menu-lines">
@@ -1028,7 +1028,7 @@
 
       <div class="hero-center-mark">
         <img class="hero-logo" src="logo.png" alt="ohmyrust cyber crab logo">
-        <p class="hero-sub">Zero-dependency Rust CLI, 18-rule static analyzer, project scaffolder, and stdio MCP server for AI coding agents.</p>
+        <p class="hero-sub">Zero-dependency Rust CLI, 24-rule static analyzer, project scaffolder, TCB receipt inspector, and stdio MCP server for AI coding agents.</p>
         <div class="hero-cta-row">
           <button class="cmd-pill" type="button" data-copy="cargo install ohmyrust && ohmyrust install --mcp">
             <span class="prompt">$</span>
@@ -1101,7 +1101,7 @@
           </div>
 
           <div class="feat-copy" id="feat-copy">
-            <h2 class="feat-heading" id="feat-heading">18 zero-compile rules in 50ms</h2>
+            <h2 class="feat-heading" id="feat-heading">24 zero-compile rules in 10ms</h2>
             <p class="feat-desc" id="feat-desc">Catch production .unwrap(), panic!(), undocumented unsafe, std::sync::Mutex across .await, transmute, and hardcoded secrets before cargo even compiles.</p>
           </div>
         </div>
@@ -1133,7 +1133,7 @@
         <h2 class="night-title">Zero-dependency Rust<br>for coding agents</h2>
         <div class="night-bottom">
           <p>One binary for scaffolding, static auditing, target compaction, build timings, and native MCP across every coding agent.</p>
-          <button class="night-cta" type="button" data-copy="cargo install ohmyrust && ohmyrust install --mcp">Install ohmyrust v0.3.0</button>
+          <button class="night-cta" type="button" data-copy="cargo install ohmyrust && ohmyrust install --mcp">Install ohmyrust v0.4.1</button>
         </div>
       </div>
     </section>
@@ -1176,7 +1176,7 @@
           <tr>
             <td><strong>audit</strong></td>
             <td><code>ohmyrust audit --strict --format sarif</code></td>
-            <td>18-rule zero-compile scan with <code>0–100</code> score, <code>--min-score</code>, <code>--rule</code>, <code>github</code> and <code>sarif</code> outputs.</td>
+            <td>24-rule zero-compile scan with <code>0–100</code> score, <code>--min-score</code>, <code>--rule</code>, anti-cheat checks, <code>github</code> and <code>sarif</code> outputs.</td>
           </tr>
           <tr>
             <td><strong>waive</strong></td>
@@ -1210,8 +1210,13 @@
           </tr>
           <tr>
             <td><strong>gate</strong></td>
-            <td><code>ohmyrust gate --strict --fail-fast --skip deny,machete</code></td>
-            <td>Runs <code>audit</code>, <code>fmt</code>, <code>clippy</code>, <code>nextest/test</code>, <code>deny</code>, and <code>machete</code>; marks missing tools <code>degraded</code>.</td>
+            <td><code>ohmyrust gate --strict --fail-fast --receipt</code></td>
+            <td>Runs <code>audit</code>, <code>fmt</code>, <code>clippy</code>, <code>nextest/test</code>, <code>deny</code>, <code>machete</code>, and optional <code>anneal</code>/<code>kani</code>/<code>careful</code>/<code>miri</code>; emits taint-tracked TCB receipt.</td>
+          </tr>
+          <tr>
+            <td><strong>inspect</strong></td>
+            <td><code>ohmyrust inspect --diff base.json head.json</code></td>
+            <td>Inspects <code>.ohmyrust/receipt.json</code> and flags assumption/taint regressions in CI.</td>
           </tr>
           <tr>
             <td><strong>mcp</strong></td>
@@ -1272,7 +1277,7 @@
       // 3. Features Tabs + Chart + Terminal
       const TABS = [
         {
-          heading: "18 zero-compile rules in 50ms",
+          heading: "24 zero-compile rules in 10ms",
           desc: "Catch production .unwrap(), panic!(), undocumented unsafe, std::sync::Mutex across .await, transmute, and hardcoded secrets before cargo even compiles.",
           items: [
             ["PROD_UNWRAP", "Bans .unwrap()/.expect() outside tests"],

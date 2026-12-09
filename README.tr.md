@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Rust projelerini başlatmak, önbelleğe almak, lintlemek, test etmek ve port etmek için saf Rust AI-agent becerisi ve deterministik CLI araç seti.</strong><br>
+  <strong><code>clippy</code> alternatifi değil — 10ms derlemesiz AI ajan koruma duvarı, anti-cheat denetçisi ve TCB makbuz katmanı.</strong><br>
   Kodlama ajanlarının çakışan wrapper'lar yığmasını, <code>./target</code> dizinini şişirmesini, borrow checker'ı <code>.clone()</code> ile aşmaya çalışmasını veya üretim koduna <code>.unwrap()</code> sızdırmasını durdurun.<br>
   <a href="https://agnogad.github.io/ohmyrust/"><strong>Canlı Dokümanlar →</strong></a> ·
   <a href="#kurulum"><strong>Kurulum</strong></a> ·
@@ -69,8 +69,18 @@ AI kodlama ajanları derlenen Rust kodu yazabilir; ancak yavaş yeniden derlemel
 Saf Rust (`edition = "2024"`). Sıfır harici crate bağımlılığı.
 
 ```bash
-cargo install ohmyrust
+cargo binstall ohmyrust   # hazır binary (hızlı)
+# veya: cargo install ohmyrust
 ohmyrust install --mcp
+```
+
+Veya herhangi bir CI akışında **GitHub Action** olarak kullanın:
+
+```yaml
+- uses: agnogad/ohmyrust@v0.4.1
+  with:
+    strict: "true"
+    receipt: "true"
 ```
 
 Veya GitHub / yerel kaynaktan kurun:

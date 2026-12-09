@@ -1,0 +1,100 @@
+name: "ohmyrust Audit & Receipt Gate"
+description: "Zero-compile 24-rule Rust anti-pattern & anti-cheat audit, SARIF output, and TCB verification receipt."
+branding:
+  icon: "shield"
+  color: "orange"
+
+inputs:
+  cwd:
+    description: "Target Rust crate or workspace directory"
+    required: false
+    default: "."
+  strict:
+    description: "Fail on warnings as well as errors"
+    required: false
+    default: "true"
+  min-score:
+    description: "Minimum acceptable audit score (0-100)"
+    required: false
+    default: "80"
+  sarif:
+    description: "Write ohmyrust.sarif in the working directory"
+    required: false
+    default: "true"
+  receipt:
+    description: "Write .ohmyrust/receipt.json verification receipt"
+    required: false
+    default: "true"
+
+outputs:
+  score:
+    description: "ohmyrust audit score (0-100)"
+    value: ${{ steps.audit.outputs.score }}
+  sarif-file:
+    description: "Path to generated SARIF file (if enabled)"
+    value: ${{ steps.audit.outputs.sarif_file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install ohmyrust
+      shell: bash
+      run: |
+        if ! command -v ohmyrust >/dev/null 2>&1; then
+          if command -v cargo-binstall >/dev/null 2>&1; then
+            cargo binstall -y ohmyrust
+          else
+            cargo install --locked ohmyrust
+          fi
+        fi
+
+    - name: Run ohmyrust audit
+      id: audit
+      shell: bash
+      env:
+        INPUT_CWD: ${{ inputs.cwd }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_MIN_SCORE: ${{ inputs.min-score }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_RECEIPT: ${{ inputs.receipt }}
+      run: |
+        ARGS=(--cwd "$INPUT_CWD" --min-score "$INPUT_MIN_SCORE")
+        if [ "$INPUT_STRICT" = "true" ]; then
+          ARGS+=(--strict)
+        fi
+
+        set +e
+        JSON_OUT=$(ohmyrust audit "${ARGS[@]}" --json)
+        AUDIT_RC=$?
+        set -e
+
+        SCORE=$(printf '%s' "$JSON_OUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('score', 0))")
+        ERRORS=$(printf '%s' "$JSON_OUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('errors', 0))")
+        WARNINGS=$(printf '%s' "$JSON_OUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('warnings', 0))")
+        FILES=$(printf '%s' "$JSON_OUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('files_scanned', 0))")
+        LINES=$(printf '%s' "$JSON_OUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('lines_scanned', 0))")
+
+        echo "score=$SCORE" >> "$GITHUB_OUTPUT"
+
+        if [ "$INPUT_SARIF" = "true" ]; then
+          ohmyrust audit --cwd "$INPUT_CWD" --format sarif > ohmyrust.sarif || true
+          echo "sarif_file=ohmyrust.sarif" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ "$INPUT_RECEIPT" = "true" ]; then
+          ohmyrust gate --cwd "$INPUT_CWD" --skip fmt,clippy,test,deny,machete --receipt --json >/dev/null || true
+        fi
+
+        {
+          echo "### ohmyrust Audit Summary"
+          echo "| Metric | Value |"
+          echo "|---|---|"
+          echo "| Score | **${SCORE}/100** |"
+          echo "| Files / Lines | ${FILES} / ${LINES} |"
+          echo "| Errors / Warnings | ${ERRORS} / ${WARNINGS} |"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$AUDIT_RC" -ne 0 ]; then
+          ohmyrust audit "${ARGS[@]}"
+          exit "$AUDIT_RC"
+        fi

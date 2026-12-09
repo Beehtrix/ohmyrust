@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>The pure-Rust AI-agent skill &amp; deterministic CLI toolkit for starting, caching, linting, testing, and porting Rust projects.</strong><br>
+  <strong>Not a <code>clippy</code> replacement — a 10ms pre-compile AI-agent guardrail, anti-cheat linter, and TCB receipt layer.</strong><br>
   Stop coding agents from stacking conflicting wrappers, bloating <code>./target</code>, cloning around the borrow checker, or shipping <code>.unwrap()</code> in production.<br>
   <a href="https://agnogad.github.io/ohmyrust/"><strong>Live Docs →</strong></a> ·
   <a href="#install"><strong>Install</strong></a> ·
@@ -70,8 +70,18 @@ AI coding agents can write Rust that compiles—yet still burn context and disk 
 Pure Rust (`edition = "2024"`). Zero external crate dependencies.
 
 ```bash
-cargo install ohmyrust
+cargo binstall ohmyrust   # prebuilt binary (fast)
+# or: cargo install ohmyrust
 ohmyrust install --mcp
+```
+
+Or use the **GitHub Action** in any CI workflow:
+
+```yaml
+- uses: agnogad/ohmyrust@v0.4.1
+  with:
+    strict: "true"
+    receipt: "true"
 ```
 
 Or install from GitHub / local source:
