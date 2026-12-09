@@ -1,13 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use crate::audit_cargo::{audit_cargo_tomls, has_unbounded_channel, is_waived, load_waivers};
 use crate::audit_strip::{
     contains_word, contains_word_at_start, count_clone_calls, has_hardcoded_secret, has_macro_call,
     has_method_call, is_ident_byte, strip_comments_and_strings,
 };
 use crate::cli::StrictMode;
-use crate::fs_util::resolve_cwd;
-use crate::json::{JsonValue, parse_json};
+use crate::fs_util::{resolve_cwd, run_command_with_timeout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -31,98 +32,7 @@ pub struct RuleDef {
     pub summary: &'static str,
 }
 
-pub const RULES: &[RuleDef] = &[
-    RuleDef {
-        id: "PROD_UNWRAP",
-        severity: Severity::Error,
-        summary: "Avoid .unwrap()/.expect() in production code",
-    },
-    RuleDef {
-        id: "UNDOCUMENTED_UNSAFE",
-        severity: Severity::Error,
-        summary: "unsafe block/fn missing preceding // SAFETY: comment",
-    },
-    RuleDef {
-        id: "ALLOW_WITHOUT_REASON",
-        severity: Severity::Warn,
-        summary: "#[allow(...)] without reason = \"...\"",
-    },
-    RuleDef {
-        id: "DBG_OR_TODO",
-        severity: Severity::Warn,
-        summary: "dbg!() or todo!() in production code",
-    },
-    RuleDef {
-        id: "PROD_PANIC_MACRO",
-        severity: Severity::Error,
-        summary: "panic!()/unimplemented!()/unreachable!() in production code",
-    },
-    RuleDef {
-        id: "RAW_BOOL_PARAM",
-        severity: Severity::Warn,
-        summary: "Raw bool parameter in fn signature; prefer a two-variant enum",
-    },
-    RuleDef {
-        id: "BOX_DYN_ERROR_API",
-        severity: Severity::Warn,
-        summary: "Box<dyn Error> in public API; prefer typed thiserror enum",
-    },
-    RuleDef {
-        id: "BLOCKING_IN_ASYNC_FILE",
-        severity: Severity::Warn,
-        summary: "Blocking std::fs/std::thread::sleep in file with async fn",
-    },
-    RuleDef {
-        id: "SILENT_ERROR_DROP",
-        severity: Severity::Error,
-        summary: "let _ = ... drops fallible I/O or channel Result",
-    },
-    RuleDef {
-        id: "CLONE_DENSITY",
-        severity: Severity::Warn,
-        summary: "High .clone() count (>=8) in production file",
-    },
-    RuleDef {
-        id: "UNPINNED_GIT_DEP",
-        severity: Severity::Warn,
-        summary: "Git dependency in Cargo.toml without rev= or tag=",
-    },
-    RuleDef {
-        id: "TOKIO_FULL_IN_LIB",
-        severity: Severity::Warn,
-        summary: "Library crate enables tokio features=[\"full\"]",
-    },
-    RuleDef {
-        id: "MUTEX_ACROSS_AWAIT",
-        severity: Severity::Error,
-        summary: "std::sync::Mutex/RwLock in file with async fn; use tokio::sync or drop before .await",
-    },
-    RuleDef {
-        id: "WILDCARD_DEP_VERSION",
-        severity: Severity::Warn,
-        summary: "Wildcard \"*\" dependency version in Cargo.toml",
-    },
-    RuleDef {
-        id: "PRINTLN_IN_LIB",
-        severity: Severity::Warn,
-        summary: "println!/eprintln! in src/lib.rs; use tracing or return structured output",
-    },
-    RuleDef {
-        id: "LARGE_FILE_LOC",
-        severity: Severity::Warn,
-        summary: "Production .rs file exceeds 800 lines; split into cohesive modules",
-    },
-    RuleDef {
-        id: "TRANSMUTE_USAGE",
-        severity: Severity::Error,
-        summary: "std::mem::transmute in production code; prefer safe From/bytemuck/to_ne_bytes",
-    },
-    RuleDef {
-        id: "HARDCODED_SECRET",
-        severity: Severity::Error,
-        summary: "Potential hardcoded secret or private key literal in source",
-    },
-];
+pub use crate::audit_cargo::RULES;
 
 #[derive(Debug, Clone)]
 pub struct Finding {
@@ -146,6 +56,7 @@ pub struct AuditOptions {
     pub strict: StrictMode,
     pub exclude: Vec<String>,
     pub rules_filter: Vec<String>,
+    pub changed_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -162,7 +73,7 @@ pub struct AuditReport {
     pub findings: Vec<Finding>,
 }
 
-fn normalize_rel(root: &Path, full: &Path) -> String {
+pub(crate) fn normalize_rel(root: &Path, full: &Path) -> String {
     full.strip_prefix(root)
         .unwrap_or(full)
         .to_string_lossy()
@@ -180,7 +91,7 @@ fn is_excluded(rel_path: &str, prefixes: &[String]) -> bool {
     })
 }
 
-fn collect_files(
+pub(crate) fn collect_files(
     dir: &Path,
     ext_or_name: &str,
     match_exact_name: MatchKind,
@@ -202,9 +113,12 @@ fn collect_files(
         if is_excluded(&rel, exclude) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = fs::symlink_metadata(&full) else {
             continue;
         };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             collect_files(&full, ext_or_name, match_exact_name, root, exclude, out);
         } else {
@@ -220,13 +134,37 @@ fn collect_files(
 }
 
 #[derive(Debug, Clone, Copy)]
-enum MatchKind {
+pub(crate) enum MatchKind {
     ExactName,
     Suffix,
 }
 
 fn is_test_file(rel_path: &str) -> bool {
     rel_path.starts_with("tests/") || rel_path.contains("/tests/") || rel_path.ends_with("_test.rs")
+}
+
+fn collect_multiline_span(
+    stripped: &[String],
+    start_idx: usize,
+    stop_chars: &[char],
+    max_lines: usize,
+) -> String {
+    let mut joined = String::new();
+    let end = (start_idx + max_lines).min(stripped.len());
+    for line in &stripped[start_idx..end] {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        joined.push_str(t);
+        if t.chars().any(|c| stop_chars.contains(&c)) {
+            break;
+        }
+    }
+    joined
 }
 
 fn has_unsafe_item(code: &str) -> bool {
@@ -243,6 +181,7 @@ fn has_unsafe_item(code: &str) -> bool {
                 || contains_word_at_start(rest, "fn")
                 || contains_word_at_start(rest, "impl")
                 || contains_word_at_start(rest, "trait")
+                || contains_word_at_start(rest, "extern")
             {
                 return true;
             }
@@ -261,7 +200,22 @@ fn has_raw_bool_param(code: &str) -> bool {
         return false;
     };
     let inside = &after_fn[paren_open + 1..];
-    let params = inside.split(')').next().unwrap_or(inside);
+    let mut depth = 1_usize;
+    let mut end_idx = inside.len();
+    for (idx, ch) in inside.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end_idx = idx;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let params = &inside[..end_idx];
     let mut start = 0;
     while let Some(colon) = params[start..].find(':') {
         let after_colon = params[start + colon + 1..].trim_start();
@@ -336,12 +290,76 @@ fn is_silent_error_drop(code: &str) -> bool {
     })
 }
 
+fn has_inline_waiver_on_line(line: &str, rule: &str) -> bool {
+    let Some(pos) = line.find("ohmyrust:allow") else {
+        return false;
+    };
+    let rest = &line[pos + "ohmyrust:allow".len()..];
+    contains_word(rest, rule) && (rest.contains("reason=") || rest.contains("reason ="))
+}
+
+fn has_inline_waiver(lines: &[&str], line_idx: usize, rule: &str) -> bool {
+    let on_same = lines
+        .get(line_idx)
+        .is_some_and(|l| has_inline_waiver_on_line(l, rule));
+    let on_prev = line_idx
+        .checked_sub(1)
+        .and_then(|i| lines.get(i))
+        .is_some_and(|l| has_inline_waiver_on_line(l, rule));
+    on_same || on_prev
+}
+
+fn collect_changed_rel_paths(cwd: &Path) -> Option<Vec<String>> {
+    let res = run_command_with_timeout(
+        "git",
+        &["status", "--porcelain", "--untracked-files=all", "--", "."],
+        Some(cwd),
+        Duration::from_secs(5),
+    )
+    .ok()?;
+    if res.exit_code != 0 {
+        return None;
+    }
+    let mut paths = Vec::new();
+    for line in res.stdout.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let raw = line[3..].trim();
+        let target = raw.rsplit(" -> ").next().unwrap_or(raw).trim();
+        let cleaned = target.trim_matches('"').replace('\\', "/");
+        if !cleaned.is_empty() {
+            paths.push(cleaned);
+        }
+    }
+    Some(paths)
+}
+
 pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
+    audit_file_with_inline(file_path, rel_path).0
+}
+
+fn audit_file_with_inline(file_path: &Path, rel_path: &str) -> (Vec<Finding>, usize, usize) {
     let Ok(content) = fs::read_to_string(file_path) else {
-        return Vec::new();
+        return (Vec::new(), 0, 0);
     };
     let lines: Vec<&str> = content.lines().collect();
-    let stripped = strip_comments_and_strings(&lines);
+    let line_count = lines.len();
+    let raw_findings = audit_lines(&lines, rel_path);
+    let mut kept = Vec::new();
+    let mut inline_waived = 0_usize;
+    for f in raw_findings {
+        if has_inline_waiver(&lines, f.line.saturating_sub(1), &f.rule) {
+            inline_waived += 1;
+        } else {
+            kept.push(f);
+        }
+    }
+    (kept, inline_waived, line_count)
+}
+
+fn audit_lines(lines: &[&str], rel_path: &str) -> Vec<Finding> {
+    let stripped = strip_comments_and_strings(lines);
     let mut findings = Vec::new();
 
     let file_is_test = is_test_file(rel_path);
@@ -353,6 +371,9 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
     let mut cfg_test_pending = false;
     let mut cfg_test_active = false;
     let mut cfg_test_depth: i32 = 0;
+    let mut async_fn_pending = false;
+    let mut async_fn_active = false;
+    let mut async_fn_depth: i32 = 0;
     let mut prod_clone_count: usize = 0;
 
     for (idx, raw_line) in lines.iter().enumerate() {
@@ -360,13 +381,25 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
         let trimmed = raw_line.trim();
         let code = &stripped[idx];
         let code_trimmed = code.trim();
+        let in_test_pre = file_is_test || cfg_test_active || cfg_test_pending;
+        if !in_test_pre && has_hardcoded_secret(raw_line) {
+            findings.push(Finding {
+                rule: "HARDCODED_SECRET".to_owned(),
+                severity: Severity::Error,
+                file: rel_path.to_owned(),
+                line: line_num,
+                message: "Potential hardcoded secret/private key detected; load from environment or secret manager.".to_owned(),
+            });
+        }
         if code_trimmed.is_empty() {
             continue;
         }
 
         if code_trimmed.starts_with("#[cfg(test)]")
+            || code_trimmed.starts_with("#[cfg(all(test")
             || code_trimmed.starts_with("#[test]")
-            || code_trimmed.starts_with("#[tokio::test]")
+            || code_trimmed.starts_with("#[tokio::test")
+            || code_trimmed.starts_with("#[async_std::test")
         {
             cfg_test_pending = true;
         }
@@ -394,6 +427,31 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
             }
         }
 
+        if !in_test && contains_word(code, "async") && contains_word(code, "fn") {
+            async_fn_pending = true;
+        }
+        let in_async_fn = async_fn_active || async_fn_pending;
+        if async_fn_pending || async_fn_active {
+            let mut saw_brace = false;
+            for ch in code.chars() {
+                if ch == '{' {
+                    async_fn_depth += 1;
+                    async_fn_active = true;
+                    async_fn_pending = false;
+                    saw_brace = true;
+                } else if ch == '}' {
+                    async_fn_depth -= 1;
+                }
+            }
+            if async_fn_pending && !saw_brace && code_trimmed.ends_with(';') {
+                async_fn_pending = false;
+            }
+            if async_fn_active && async_fn_depth <= 0 {
+                async_fn_active = false;
+                async_fn_depth = 0;
+            }
+        }
+
         if !in_test {
             prod_clone_count += count_clone_calls(code);
         }
@@ -409,22 +467,25 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
         }
 
         if has_unsafe_item(code) {
-            let prev = idx
-                .checked_sub(1)
-                .and_then(|i| lines.get(i))
-                .copied()
-                .unwrap_or("")
-                .trim();
-            let prev2 = idx
-                .checked_sub(2)
-                .and_then(|i| lines.get(i))
-                .copied()
-                .unwrap_or("")
-                .trim();
-            if !prev.contains("SAFETY:")
-                && !prev2.contains("SAFETY:")
-                && !raw_line.contains("SAFETY:")
-            {
+            let mut has_safety = raw_line.contains("SAFETY:");
+            let mut back = idx;
+            while !has_safety && back > 0 {
+                back -= 1;
+                let prev = lines[back].trim();
+                if prev.contains("SAFETY:") {
+                    has_safety = true;
+                    break;
+                }
+                if !(prev.is_empty()
+                    || prev.starts_with("//")
+                    || prev.starts_with("/*")
+                    || prev.starts_with('*')
+                    || prev.starts_with("#["))
+                {
+                    break;
+                }
+            }
+            if !has_safety {
                 findings.push(Finding {
                     rule: "UNDOCUMENTED_UNSAFE".to_owned(),
                     severity: Severity::Error,
@@ -435,9 +496,10 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
             }
         }
 
-        if trimmed.starts_with("#[allow(")
+        if (trimmed.starts_with("#[allow(") || trimmed.starts_with("#![allow("))
             && trimmed.contains(")]")
             && !trimmed.contains("reason =")
+            && !trimmed.contains("reason=")
         {
             findings.push(Finding {
                 rule: "ALLOW_WITHOUT_REASON".to_owned(),
@@ -472,7 +534,14 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
             });
         }
 
-        if !in_test && has_raw_bool_param(code) {
+        let fn_span = if contains_word(code, "fn") && !code.contains('{') && !code.contains(';') {
+            Some(collect_multiline_span(&stripped, idx, &['{', ';'], 12))
+        } else {
+            None
+        };
+        let fn_code = fn_span.as_deref().unwrap_or(code);
+
+        if !in_test && has_raw_bool_param(fn_code) {
             findings.push(Finding {
                 rule: "RAW_BOOL_PARAM".to_owned(),
                 severity: Severity::Warn,
@@ -484,7 +553,7 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
             });
         }
 
-        if has_box_dyn_error_pub_api(code) {
+        if has_box_dyn_error_pub_api(fn_code) {
             findings.push(Finding {
                 rule: "BOX_DYN_ERROR_API".to_owned(),
                 severity: Severity::Warn,
@@ -496,7 +565,7 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
         }
 
         if !in_test
-            && has_async_fn
+            && (in_async_fn || has_async_fn)
             && (code.contains("std::thread::sleep") || code.contains("std::fs::"))
         {
             findings.push(Finding {
@@ -509,7 +578,7 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
         }
 
         if !in_test
-            && has_async_fn
+            && in_async_fn
             && (code.contains("std::sync::Mutex") || code.contains("std::sync::RwLock"))
         {
             findings.push(Finding {
@@ -517,11 +586,17 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
                 severity: Severity::Error,
                 file: rel_path.to_owned(),
                 line: line_num,
-                message: "std::sync::Mutex/RwLock in async file risks holding lock across .await; use tokio::sync or isolate sync scope.".to_owned(),
+                message: "std::sync::Mutex/RwLock in async fn risks holding lock across .await; use tokio::sync or isolate sync scope.".to_owned(),
             });
         }
 
-        if !in_test && is_silent_error_drop(code) {
+        let let_span = if code_trimmed.starts_with("let") && !code_trimmed.contains(';') {
+            Some(collect_multiline_span(&stripped, idx, &[';'], 5))
+        } else {
+            None
+        };
+        let let_code = let_span.as_deref().unwrap_or(code);
+        if !in_test && is_silent_error_drop(let_code) {
             findings.push(Finding {
                 rule: "SILENT_ERROR_DROP".to_owned(),
                 severity: Severity::Error,
@@ -556,13 +631,13 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
             });
         }
 
-        if !in_test && has_hardcoded_secret(raw_line) {
+        if !in_test && has_unbounded_channel(code) {
             findings.push(Finding {
-                rule: "HARDCODED_SECRET".to_owned(),
-                severity: Severity::Error,
+                rule: "UNBOUNDED_CHANNEL".to_owned(),
+                severity: Severity::Warn,
                 file: rel_path.to_owned(),
                 line: line_num,
-                message: "Potential hardcoded secret/private key detected; load from environment or secret manager.".to_owned(),
+                message: "Unbounded channel risks unbounded memory growth; prefer bounded channel with backpressure.".to_owned(),
             });
         }
     }
@@ -595,127 +670,14 @@ pub fn audit_file(file_path: &Path, rel_path: &str) -> Vec<Finding> {
     findings
 }
 
-fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> {
-    let mut cargo_paths = Vec::new();
-    collect_files(
-        cwd,
-        "Cargo.toml",
-        MatchKind::ExactName,
-        cwd,
-        exclude,
-        &mut cargo_paths,
-    );
-    let mut findings = Vec::new();
-
-    for cargo_path in cargo_paths {
-        let rel = normalize_rel(cwd, &cargo_path);
-        let crate_dir = cargo_path.parent().unwrap_or(cwd);
-        let Ok(content) = fs::read_to_string(&cargo_path) else {
-            continue;
-        };
-        let has_lib = content.lines().any(|l| l.trim_start().starts_with("[lib]"))
-            || crate_dir.join("src").join("lib.rs").exists();
-
-        for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') {
-                continue;
-            }
-            if trimmed.contains("git")
-                && trimmed.contains('=')
-                && (contains_word(trimmed, "git"))
-                && !contains_word(trimmed, "rev")
-                && !contains_word(trimmed, "tag")
-            {
-                findings.push(Finding {
-                    rule: "UNPINNED_GIT_DEP".to_owned(),
-                    severity: Severity::Warn,
-                    file: rel.clone(),
-                    line: idx + 1,
-                    message: "Git dependency without rev= or tag= (e.g. anomalyco/rune should pin a dev rev).".to_owned(),
-                });
-            }
-            if has_lib
-                && contains_word(trimmed, "tokio")
-                && trimmed.contains("features")
-                && (trimmed.contains("\"full\"") || trimmed.contains("'full'"))
-            {
-                findings.push(Finding {
-                    rule: "TOKIO_FULL_IN_LIB".to_owned(),
-                    severity: Severity::Warn,
-                    file: rel.clone(),
-                    line: idx + 1,
-                    message: "Library crate enables tokio features=[\"full\"]; enable only needed features.".to_owned(),
-                });
-            }
-            if (trimmed.contains("\"*\"") || trimmed.contains("'*'")) && trimmed.contains('=') {
-                findings.push(Finding {
-                    rule: "WILDCARD_DEP_VERSION".to_owned(),
-                    severity: Severity::Warn,
-                    file: rel.clone(),
-                    line: idx + 1,
-                    message:
-                        "Avoid wildcard \"*\" dependency version; pin a concrete semver range."
-                            .to_owned(),
-                });
-            }
-        }
-    }
-
-    findings
-}
-
-fn load_waivers(cwd: &Path) -> Vec<Waiver> {
-    let project_json = cwd.join(".ohmyrust").join("project.json");
-    let Ok(raw) = fs::read_to_string(project_json) else {
-        return Vec::new();
-    };
-    let Ok(val) = parse_json(&raw) else {
-        return Vec::new();
-    };
-    let Some(obj) = val.as_object() else {
-        return Vec::new();
-    };
-    let Some(arr) = obj.get("waivers").and_then(JsonValue::as_array) else {
-        return Vec::new();
-    };
-
-    let mut waivers = Vec::new();
-    for item in arr {
-        let Some(wobj) = item.as_object() else {
-            continue;
-        };
-        let Some(rule) = wobj.get("rule").and_then(JsonValue::as_str) else {
-            continue;
-        };
-        let Some(reason) = wobj.get("reason").and_then(JsonValue::as_str) else {
-            continue;
-        };
-        if reason.trim().is_empty() {
-            continue;
-        }
-        let file = wobj
-            .get("file")
-            .and_then(JsonValue::as_str)
-            .map(|f| f.replace('\\', "/"));
-        waivers.push(Waiver {
-            rule: rule.to_owned(),
-            reason: reason.to_owned(),
-            file,
-        });
-    }
-    waivers
-}
-
-fn is_waived(finding: &Finding, waivers: &[Waiver]) -> bool {
-    let norm_file = finding.file.replace('\\', "/");
-    waivers
-        .iter()
-        .any(|w| w.rule == finding.rule && w.file.as_deref().is_none_or(|wf| wf == norm_file))
-}
-
 pub fn run_audit(opts: &AuditOptions) -> AuditReport {
     let cwd = resolve_cwd(Some(&opts.cwd));
+    let changed_filter = if opts.changed_only {
+        collect_changed_rel_paths(&cwd)
+    } else {
+        None
+    };
+
     let mut rs_files = Vec::new();
     collect_files(
         &cwd,
@@ -725,15 +687,59 @@ pub fn run_audit(opts: &AuditOptions) -> AuditReport {
         &opts.exclude,
         &mut rs_files,
     );
+    if let Some(ref changed) = changed_filter {
+        rs_files.retain(|f| {
+            let rel = normalize_rel(&cwd, f);
+            changed.iter().any(|c| c == &rel)
+        });
+    }
 
     let mut raw_findings = audit_cargo_tomls(&cwd, &opts.exclude);
+    if let Some(ref changed) = changed_filter {
+        raw_findings.retain(|f| changed.iter().any(|c| c == &f.file));
+    }
+
     let mut lines_scanned = 0_usize;
-    for file in &rs_files {
-        let rel = normalize_rel(&cwd, file);
-        if let Ok(text) = fs::read_to_string(file) {
-            lines_scanned += text.lines().count();
+    let mut waived_count = 0_usize;
+    if rs_files.len() >= 8 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(rs_files.len());
+        let chunk_size = rs_files.len().div_ceil(workers);
+        let chunk_results: Vec<(usize, usize, Vec<Finding>)> = std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for chunk in rs_files.chunks(chunk_size) {
+                let cwd_ref = &cwd;
+                handles.push(s.spawn(move || {
+                    let mut local_lines = 0_usize;
+                    let mut local_waived = 0_usize;
+                    let mut local_findings = Vec::new();
+                    for file in chunk {
+                        let rel = normalize_rel(cwd_ref, file);
+                        let (ff, iw, lc) = audit_file_with_inline(file, &rel);
+                        local_lines += lc;
+                        local_waived += iw;
+                        local_findings.extend(ff);
+                    }
+                    (local_lines, local_waived, local_findings)
+                }));
+            }
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        for (l, w, f) in chunk_results {
+            lines_scanned += l;
+            waived_count += w;
+            raw_findings.extend(f);
         }
-        raw_findings.extend(audit_file(file, &rel));
+    } else {
+        for file in &rs_files {
+            let rel = normalize_rel(&cwd, file);
+            let (file_findings, inline_waived, lc) = audit_file_with_inline(file, &rel);
+            lines_scanned += lc;
+            waived_count += inline_waived;
+            raw_findings.extend(file_findings);
+        }
     }
 
     if !opts.rules_filter.is_empty() {
@@ -742,7 +748,6 @@ pub fn run_audit(opts: &AuditOptions) -> AuditReport {
 
     let waivers = load_waivers(&cwd);
     let mut findings = Vec::new();
-    let mut waived_count = 0_usize;
     for f in raw_findings {
         if is_waived(&f, &waivers) {
             waived_count += 1;

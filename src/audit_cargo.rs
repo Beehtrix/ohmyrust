@@ -1,0 +1,305 @@
+use std::fs;
+use std::path::Path;
+
+use crate::audit::{Finding, MatchKind, RuleDef, Severity, Waiver, collect_files, normalize_rel};
+use crate::audit_strip::{contains_word, is_ident_byte};
+use crate::json::{JsonValue, parse_json};
+
+pub(crate) fn has_unbounded_channel(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    for pat in ["unbounded_channel(", "::unbounded("] {
+        let mut start = 0;
+        while let Some(pos) = code[start..].find(pat) {
+            let abs = start + pos;
+            if pat.starts_with("::") || abs == 0 || !is_ident_byte(bytes[abs - 1]) {
+                return true;
+            }
+            start = abs + pat.len();
+        }
+    }
+    let mut start = 0;
+    while let Some(pos) = code[start..].find("mpsc::channel") {
+        let after = code[start + pos + "mpsc::channel".len()..].trim_start();
+        let rest = if let Some(after_turbo) = after.strip_prefix("::<") {
+            let mut depth = 1_usize;
+            let mut end = after_turbo.len();
+            for (idx, ch) in after_turbo.char_indices() {
+                match ch {
+                    '<' => depth += 1,
+                    '>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = idx + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            after_turbo[end..].trim_start()
+        } else {
+            after
+        };
+        if let Some(after_paren) = rest.strip_prefix('(')
+            && after_paren.trim_start().starts_with(')')
+        {
+            return true;
+        }
+        start += pos + "mpsc::channel".len();
+    }
+    false
+}
+
+pub const RULES: &[RuleDef] = &[
+    RuleDef {
+        id: "PROD_UNWRAP",
+        severity: Severity::Error,
+        summary: "Avoid .unwrap()/.expect() in production code",
+    },
+    RuleDef {
+        id: "UNDOCUMENTED_UNSAFE",
+        severity: Severity::Error,
+        summary: "unsafe block/fn missing preceding // SAFETY: comment",
+    },
+    RuleDef {
+        id: "ALLOW_WITHOUT_REASON",
+        severity: Severity::Warn,
+        summary: "#[allow(...)] without reason = \"...\"",
+    },
+    RuleDef {
+        id: "DBG_OR_TODO",
+        severity: Severity::Warn,
+        summary: "dbg!() or todo!() in production code",
+    },
+    RuleDef {
+        id: "PROD_PANIC_MACRO",
+        severity: Severity::Error,
+        summary: "panic!()/unimplemented!()/unreachable!() in production code",
+    },
+    RuleDef {
+        id: "RAW_BOOL_PARAM",
+        severity: Severity::Warn,
+        summary: "Raw bool parameter in fn signature; prefer a two-variant enum",
+    },
+    RuleDef {
+        id: "BOX_DYN_ERROR_API",
+        severity: Severity::Warn,
+        summary: "Box<dyn Error> in public API; prefer typed thiserror enum",
+    },
+    RuleDef {
+        id: "BLOCKING_IN_ASYNC_FILE",
+        severity: Severity::Warn,
+        summary: "Blocking std::fs/std::thread::sleep in file with async fn",
+    },
+    RuleDef {
+        id: "SILENT_ERROR_DROP",
+        severity: Severity::Error,
+        summary: "let _ = ... drops fallible I/O or channel Result",
+    },
+    RuleDef {
+        id: "CLONE_DENSITY",
+        severity: Severity::Warn,
+        summary: "High .clone() count (>=8) in production file",
+    },
+    RuleDef {
+        id: "UNPINNED_GIT_DEP",
+        severity: Severity::Warn,
+        summary: "Git dependency in Cargo.toml without rev= or tag=",
+    },
+    RuleDef {
+        id: "TOKIO_FULL_IN_LIB",
+        severity: Severity::Warn,
+        summary: "Library crate enables tokio features=[\"full\"]",
+    },
+    RuleDef {
+        id: "MUTEX_ACROSS_AWAIT",
+        severity: Severity::Error,
+        summary: "std::sync::Mutex/RwLock in file with async fn; use tokio::sync or drop before .await",
+    },
+    RuleDef {
+        id: "WILDCARD_DEP_VERSION",
+        severity: Severity::Warn,
+        summary: "Wildcard \"*\" dependency version in Cargo.toml",
+    },
+    RuleDef {
+        id: "PRINTLN_IN_LIB",
+        severity: Severity::Warn,
+        summary: "println!/eprintln! in src/lib.rs; use tracing or return structured output",
+    },
+    RuleDef {
+        id: "LARGE_FILE_LOC",
+        severity: Severity::Warn,
+        summary: "Production .rs file exceeds 800 lines; split into cohesive modules",
+    },
+    RuleDef {
+        id: "TRANSMUTE_USAGE",
+        severity: Severity::Error,
+        summary: "std::mem::transmute in production code; prefer safe From/bytemuck/to_ne_bytes",
+    },
+    RuleDef {
+        id: "HARDCODED_SECRET",
+        severity: Severity::Error,
+        summary: "Potential hardcoded secret or private key literal in source",
+    },
+    RuleDef {
+        id: "UNBOUNDED_CHANNEL",
+        severity: Severity::Warn,
+        summary: "Unbounded channel (unbounded_channel/mpsc::channel); prefer bounded channel with backpressure",
+    },
+    RuleDef {
+        id: "OPENSSL_SYS_DEP",
+        severity: Severity::Warn,
+        summary: "openssl/openssl-sys dependency in Cargo.toml; prefer pure-Rust rustls",
+    },
+];
+
+pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> {
+    let mut cargo_paths = Vec::new();
+    collect_files(
+        cwd,
+        "Cargo.toml",
+        MatchKind::ExactName,
+        cwd,
+        exclude,
+        &mut cargo_paths,
+    );
+    let mut findings = Vec::new();
+
+    for cargo_path in cargo_paths {
+        let rel = normalize_rel(cwd, &cargo_path);
+        let crate_dir = cargo_path.parent().unwrap_or(cwd);
+        let Ok(content) = fs::read_to_string(&cargo_path) else {
+            continue;
+        };
+        let has_lib = content.lines().any(|l| l.trim_start().starts_with("[lib]"))
+            || crate_dir.join("src").join("lib.rs").exists();
+
+        let raw_lines: Vec<&str> = content.lines().collect();
+        let mut idx = 0;
+        while idx < raw_lines.len() {
+            let line = raw_lines[idx];
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') || trimmed.is_empty() {
+                idx += 1;
+                continue;
+            }
+            let start_line = idx + 1;
+            let mut block = trimmed.to_owned();
+            let mut brace_depth = trimmed
+                .matches('{')
+                .count()
+                .saturating_sub(trimmed.matches('}').count());
+            while brace_depth > 0 && idx + 1 < raw_lines.len() {
+                idx += 1;
+                let next_trimmed = raw_lines[idx].trim();
+                if !next_trimmed.starts_with('#') {
+                    block.push(' ');
+                    block.push_str(next_trimmed);
+                    brace_depth = brace_depth
+                        .saturating_add(next_trimmed.matches('{').count())
+                        .saturating_sub(next_trimmed.matches('}').count());
+                }
+            }
+
+            if block.contains("git")
+                && block.contains('=')
+                && contains_word(&block, "git")
+                && !contains_word(&block, "rev")
+                && !contains_word(&block, "tag")
+            {
+                findings.push(Finding {
+                    rule: "UNPINNED_GIT_DEP".to_owned(),
+                    severity: Severity::Warn,
+                    file: rel.clone(),
+                    line: start_line,
+                    message: "Git dependency without rev= or tag= (e.g. anomalyco/rune should pin a dev rev).".to_owned(),
+                });
+            }
+            if has_lib
+                && contains_word(&block, "tokio")
+                && block.contains("features")
+                && (block.contains("\"full\"") || block.contains("'full'"))
+            {
+                findings.push(Finding {
+                    rule: "TOKIO_FULL_IN_LIB".to_owned(),
+                    severity: Severity::Warn,
+                    file: rel.clone(),
+                    line: start_line,
+                    message: "Library crate enables tokio features=[\"full\"]; enable only needed features.".to_owned(),
+                });
+            }
+            if (block.contains("\"*\"") || block.contains("'*'")) && block.contains('=') {
+                findings.push(Finding {
+                    rule: "WILDCARD_DEP_VERSION".to_owned(),
+                    severity: Severity::Warn,
+                    file: rel.clone(),
+                    line: start_line,
+                    message:
+                        "Avoid wildcard \"*\" dependency version; pin a concrete semver range."
+                            .to_owned(),
+                });
+            }
+            if contains_word(&block, "openssl") || block.contains("openssl-sys") {
+                findings.push(Finding {
+                    rule: "OPENSSL_SYS_DEP".to_owned(),
+                    severity: Severity::Warn,
+                    file: rel.clone(),
+                    line: start_line,
+                    message: "Prefer pure-Rust rustls over openssl/openssl-sys to avoid C toolchain & ABI issues.".to_owned(),
+                });
+            }
+            idx += 1;
+        }
+    }
+
+    findings
+}
+
+pub(crate) fn load_waivers(cwd: &Path) -> Vec<Waiver> {
+    let project_json = cwd.join(".ohmyrust").join("project.json");
+    let Ok(raw) = fs::read_to_string(project_json) else {
+        return Vec::new();
+    };
+    let Ok(val) = parse_json(&raw) else {
+        return Vec::new();
+    };
+    let Some(obj) = val.as_object() else {
+        return Vec::new();
+    };
+    let Some(arr) = obj.get("waivers").and_then(JsonValue::as_array) else {
+        return Vec::new();
+    };
+
+    let mut waivers = Vec::new();
+    for item in arr {
+        let Some(wobj) = item.as_object() else {
+            continue;
+        };
+        let Some(rule) = wobj.get("rule").and_then(JsonValue::as_str) else {
+            continue;
+        };
+        let Some(reason) = wobj.get("reason").and_then(JsonValue::as_str) else {
+            continue;
+        };
+        if reason.trim().is_empty() {
+            continue;
+        }
+        let file = wobj
+            .get("file")
+            .and_then(JsonValue::as_str)
+            .map(|f| f.replace('\\', "/"));
+        waivers.push(Waiver {
+            rule: rule.to_owned(),
+            reason: reason.to_owned(),
+            file,
+        });
+    }
+    waivers
+}
+
+pub(crate) fn is_waived(finding: &Finding, waivers: &[Waiver]) -> bool {
+    let norm_file = finding.file.replace('\\', "/");
+    waivers
+        .iter()
+        .any(|w| w.rule == finding.rule && w.file.as_deref().is_none_or(|wf| wf == norm_file))
+}

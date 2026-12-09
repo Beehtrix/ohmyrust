@@ -468,6 +468,24 @@ pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
         }
     }
 
+    if let Some(home) = home_dir() {
+        let skill_candidates = [
+            home.join(".gemini/skills/ohmyrust/SKILL.md"),
+            home.join(".claude/skills/ohmyrust/SKILL.md"),
+            home.join(".codex/skills/ohmyrust/SKILL.md"),
+        ];
+        for skill_path in skill_candidates {
+            if let Some(content) = read_text_safe(&skill_path)
+                && (content.contains("scripts/ohmyrust.mjs") || content.contains("12 anti-pattern"))
+            {
+                recommendations.push(format!(
+                    "Installed skill at {} is outdated (legacy Node.js); run 'ohmyrust install --mcp' to sync.",
+                    skill_path.display()
+                ));
+            }
+        }
+    }
+
     let has_blocking = !blocking.is_empty();
     DoctorReport {
         status: if has_blocking { "issues" } else { "ok" }.to_owned(),

@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod audit;
+mod audit_cargo;
 pub mod audit_cli;
 pub mod audit_strip;
 pub mod clean;
@@ -26,17 +27,17 @@ pub fn help_text() -> &'static str {
      Usage: ohmyrust <command> [options]\n\n\
      Commands:\n  \
        install [--project [dir]] [--target <name>] [--all] [--mcp]  Install skill bundle (+ optional MCP)\n  \
-       new <cli|lib|service|workspace|rune-gui|gpui|iced|egui> <name>  Scaffold a lint-clean Rust project\n  \
+       new <cli|lib|service|workspace|rune-gui|gpui|iced|egui> <name> [--linker mold] [--ci github]  Scaffold project\n  \
        doctor [--cwd <dir>] [--json]                         Audit toolchain, wrappers, and Cargo.toml\n  \
        init [--cwd <dir>] [--apply] [--linker mold] [--hooks] Scaffold clippy.toml, [lints], deny.toml, CI, hooks\n  \
-       audit [--cwd <dir>] [--strict] [--format sarif|github] Zero-compile 18-rule static scan (--list-rules)\n  \
+       audit [--cwd <dir>] [--changed] [--strict] [--format sarif|github] Zero-compile 20-rule static scan\n  \
        waive <RULE_ID> --reason \"...\" [--file <path>]        Record a justified rule waiver in .ohmyrust/project.json\n  \
        fix [--cwd <dir>] [--apply] [--resolve-wrapper kache] [--pin-git]  Auto-fix configs, fmt, clippy, wrapper, git\n  \
-       deps [--cwd <dir>] [--json]                           Inspect Cargo.lock for duplicate crate versions\n  \
+       deps [--cwd <dir>] [--json]                           Inspect Cargo.lock for duplicates and advisories\n  \
        timings [--cwd <dir>] [--run] [--json]                Analyze cargo build --timings slowest crates\n  \
        port [--cwd <dir>] [--json]                           Analyze non-Rust repo and recommend porting strategy\n  \
-       clean [--cwd <dir>] [--apply] [--min-mb N]            Measure and compact ./target via cargo-gc/steward\n  \
-       gate [--cwd <dir>] [--strict] [--skip s1,s2]          Run audit + fmt + clippy + test + deny + machete\n  \
+       clean [--cwd <dir>] [--apply] [--min-mb N]            Measure and compact ./target via cargo-gc/steward/fallback\n  \
+       gate [--cwd <dir>] [--strict] [--fail-fast] [--skip s1,s2] Run audit + fmt + clippy + test + deny + machete\n  \
        mcp [install [--project [dir]] [--target <name>] [--all]]  Run stdio MCP server or install MCP configs\n\n\
      Options:\n  \
        -h, --help       Show this help message\n  \

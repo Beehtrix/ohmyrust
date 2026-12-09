@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cli::ApplyMode;
-use crate::fs_util::{home_dir, resolve_cwd};
+use crate::fs_util::{atomic_write, home_dir, resolve_cwd};
 use crate::json::{JsonValue, parse_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +67,15 @@ fn global_mcp_targets() -> Vec<McpTarget> {
                 .join("antigravity")
                 .join("mcp_config.json"),
             root_dir: home.join(".gemini").join("antigravity"),
+            kind: McpConfigKind::McpServersJson,
+        },
+        McpTarget {
+            name: "antigravity-cli",
+            path: home
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("mcp_config.json"),
+            root_dir: home.join(".gemini").join("antigravity-cli"),
             kind: McpConfigKind::McpServersJson,
         },
         McpTarget {
@@ -210,11 +219,7 @@ fn update_json_config(
     }
 
     if apply == ApplyMode::Apply {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
-        }
-        fs::write(path, format!("{}\n", root.to_pretty_string()))
+        atomic_write(path, format!("{}\n", root.to_pretty_string()).as_bytes())
             .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
     }
     Ok(true)
@@ -237,19 +242,30 @@ fn update_codex_toml(
     let mut lines: Vec<String> = Vec::new();
     let mut skipping = false;
     let mut found = false;
+    let mut array_depth = 0_usize;
     for line in existing.lines() {
         let trimmed = line.trim();
-        if trimmed == "[mcp_servers.ohmyrust]" {
+        let header_part = trimmed.split('#').next().unwrap_or("").trim();
+        if header_part == "[mcp_servers.ohmyrust]" || header_part == "[mcp_servers.\"ohmyrust\"]" {
             found = true;
             skipping = true;
+            array_depth = 0;
             continue;
         }
-        if skipping && trimmed.starts_with('[') {
-            skipping = false;
+        if skipping {
+            if array_depth == 0
+                && header_part.starts_with('[')
+                && !header_part.starts_with("[mcp_servers.ohmyrust.")
+            {
+                skipping = false;
+            } else {
+                array_depth = array_depth
+                    .saturating_add(header_part.matches('[').count())
+                    .saturating_sub(header_part.matches(']').count());
+                continue;
+            }
         }
-        if !skipping {
-            lines.push(line.to_owned());
-        }
+        lines.push(line.to_owned());
     }
 
     if action == McpInstallAction::Uninstall && !found {
@@ -269,16 +285,13 @@ fn update_codex_toml(
     }
 
     if apply == ApplyMode::Apply {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
-        }
         let body = if lines.is_empty() {
             String::new()
         } else {
             format!("{}\n", lines.join("\n"))
         };
-        fs::write(path, body).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+        atomic_write(path, body.as_bytes())
+            .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
     }
     Ok(true)
 }
@@ -307,8 +320,9 @@ pub fn run_mcp_install(
         ""
     };
 
+    let is_project_mode = project_dir.is_some();
     let targets = match project_dir {
-        Some(dir_opt) => {
+        Some(ref dir_opt) => {
             let base = resolve_cwd(dir_opt.as_deref());
             project_mcp_targets(&base)
         }
@@ -346,7 +360,12 @@ pub fn run_mcp_install(
 
     let mut count = 0_usize;
     for target in &targets {
-        let detected = target.root_dir.exists() || target.path.exists();
+        let detected = if is_project_mode && (target.name == "claude" || target.name == "opencode")
+        {
+            target.path.exists()
+        } else {
+            target.root_dir.exists() || target.path.exists()
+        };
         if scope != McpInstallScope::All && !detected {
             continue;
         }

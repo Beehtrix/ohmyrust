@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::audit::{AuditOptions, run_audit};
 use crate::cli::{ApplyMode, OutputMode, OverwriteMode, StrictMode};
-use crate::fs_util::{resolve_cwd, run_command_with_timeout, tail_chars};
+use crate::fs_util::{atomic_write, resolve_cwd, run_command_with_timeout, tail_chars};
 use crate::init::{HooksMode, InitOptions, plan_init};
 use crate::json::JsonValue;
 
@@ -62,7 +62,10 @@ fn apply_wrapper_resolution(cwd: &Path, wrapper: &str, apply: ApplyMode) -> FixS
     let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
     let mut replaced = false;
     for line in &mut lines {
-        if line.trim_start().starts_with("rustc-wrapper") {
+        let trimmed = line.trim_start();
+        if let Some(after) = trimmed.strip_prefix("rustc-wrapper")
+            && after.trim_start().starts_with('=')
+        {
             *line = format!("rustc-wrapper = \"{wrapper}\"");
             replaced = true;
         }
@@ -87,7 +90,7 @@ fn apply_wrapper_resolution(cwd: &Path, wrapper: &str, apply: ApplyMode) -> FixS
                 detail: e.to_string(),
             };
         }
-        if let Err(e) = fs::write(&config_path, updated) {
+        if let Err(e) = atomic_write(&config_path, updated.as_bytes()) {
             return FixStep {
                 name: "resolve_wrapper".to_owned(),
                 status: "fail".to_owned(),
@@ -108,15 +111,33 @@ fn apply_wrapper_resolution(cwd: &Path, wrapper: &str, apply: ApplyMode) -> FixS
     }
 }
 
+fn is_safe_git_url(url: &str) -> bool {
+    !url.is_empty()
+        && !url.starts_with('-')
+        && (url.starts_with("https://")
+            || url.starts_with("http://")
+            || url.starts_with("ssh://")
+            || url.starts_with("git://"))
+}
+
 fn extract_git_url(line: &str) -> Option<String> {
-    let pos = line.find("git")?;
-    let after = &line[pos + 3..];
-    let after_eq = after.trim_start().strip_prefix('=')?.trim_start();
-    let quote = after_eq.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
+    let mut start = 0;
+    while let Some(pos) = line[start..].find("git") {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !line.as_bytes()[abs - 1].is_ascii_alphanumeric();
+        let after = &line[abs + 3..];
+        if before_ok && let Some(after_eq) = after.trim_start().strip_prefix('=') {
+            let after_eq = after_eq.trim_start();
+            let quote = after_eq.chars().next()?;
+            if quote != '"' && quote != '\'' {
+                return None;
+            }
+            let url = after_eq[1..].split(quote).next()?.trim();
+            return is_safe_git_url(url).then(|| url.to_owned());
+        }
+        start = abs + 3;
     }
-    after_eq[1..].split(quote).next().map(str::to_owned)
+    None
 }
 
 fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
@@ -135,31 +156,38 @@ fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
         let trimmed = line.trim();
         if trimmed.starts_with('#')
             || !trimmed.contains("git")
-            || trimmed.contains("rev")
-            || trimmed.contains("tag")
+            || trimmed.contains("rev =")
+            || trimmed.contains("rev=")
+            || trimmed.contains("tag =")
+            || trimmed.contains("tag=")
         {
             continue;
         }
-        if let Some(url) = extract_git_url(trimmed)
-            && let Ok(res) = run_command_with_timeout(
+        if let Some(url) = extract_git_url(trimmed) {
+            if apply == ApplyMode::DryRun {
+                pinned += 1;
+                continue;
+            }
+            if let Ok(res) = run_command_with_timeout(
                 "git",
-                &["ls-remote", &url, "HEAD"],
+                &["ls-remote", "--", &url, "HEAD"],
                 Some(cwd),
                 Duration::from_secs(15),
-            )
-            && res.exit_code == 0
-            && let Some(sha) = res.stdout.split_whitespace().next()
-            && sha.len() >= 7
-            && let Some(brace_end) = line.rfind('}')
-        {
-            let before = line[..brace_end].trim_end();
-            let sep = if before.ends_with(',') || before.ends_with('{') {
-                " "
-            } else {
-                ", "
-            };
-            *line = format!("{before}{sep}rev = \"{sha}\" }}");
-            pinned += 1;
+            ) && res.exit_code == 0
+                && let Some(sha) = res.stdout.split_whitespace().next()
+                && sha.len() >= 7
+                && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Some(brace_end) = line.rfind('}')
+            {
+                let before = line[..brace_end].trim_end();
+                let sep = if before.ends_with(',') || before.ends_with('{') {
+                    " "
+                } else {
+                    ", "
+                };
+                *line = format!("{before}{sep}rev = \"{sha}\" }}");
+                pinned += 1;
+            }
         }
     }
 
@@ -172,7 +200,7 @@ fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
     }
 
     if apply == ApplyMode::Apply {
-        if let Err(e) = fs::write(&cargo_path, format!("{}\n", lines.join("\n"))) {
+        if let Err(e) = atomic_write(&cargo_path, format!("{}\n", lines.join("\n")).as_bytes()) {
             return FixStep {
                 name: "pin_git".to_owned(),
                 status: "fail".to_owned(),
@@ -190,6 +218,108 @@ fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
             status: "dry_run".to_owned(),
             detail: format!("Would pin {pinned} git dependency rev(s) in Cargo.toml."),
         }
+    }
+}
+
+fn fix_allow_reasons(cwd: &Path, apply: ApplyMode) -> FixStep {
+    let mut rs_files = Vec::new();
+    let mut stack = vec![cwd.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if name == "target" || name == ".git" || name == "node_modules" {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                rs_files.push(path);
+            }
+        }
+    }
+
+    let mut matched = 0_usize;
+    let mut updated_files = 0_usize;
+    for file in rs_files {
+        let Ok(content) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let mut changed = false;
+        let mut out_lines = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if (trimmed.starts_with("#[allow(") || trimmed.starts_with("#![allow("))
+                && trimmed.ends_with(")]")
+                && !trimmed.contains("reason =")
+                && !trimmed.contains("reason=")
+            {
+                matched += 1;
+                if apply == ApplyMode::Apply {
+                    let indent_len = line.len() - line.trim_start().len();
+                    let indent = &line[..indent_len];
+                    let prefix_len = if trimmed.starts_with("#![allow(") {
+                        "#![allow(".len()
+                    } else {
+                        "#[allow(".len()
+                    };
+                    let attr_prefix = if trimmed.starts_with("#![allow(") {
+                        "#![allow("
+                    } else {
+                        "#[allow("
+                    };
+                    let inner = trimmed[prefix_len..trimmed.len() - 2]
+                        .trim_end()
+                        .trim_end_matches(',');
+                    out_lines.push(format!(
+                        "{indent}{attr_prefix}{inner}, reason = \"TODO: document reason\")]"
+                    ));
+                    changed = true;
+                    continue;
+                }
+            }
+            out_lines.push(line.to_owned());
+        }
+        if changed {
+            let trailing_nl = if content.ends_with('\n') { "\n" } else { "" };
+            if atomic_write(
+                &file,
+                format!("{}{trailing_nl}", out_lines.join("\n")).as_bytes(),
+            )
+            .is_ok()
+            {
+                updated_files += 1;
+            }
+        }
+    }
+
+    let detail = if matched == 0 {
+        "No #[allow(...)] attributes missing reason.".to_owned()
+    } else if apply == ApplyMode::Apply {
+        format!(
+            "Added reason placeholders to {matched} #[allow(...)] attribute(s) in {updated_files} file(s)."
+        )
+    } else {
+        format!("Would add reason placeholders to {matched} #[allow(...)] attribute(s).")
+    };
+    FixStep {
+        name: "allow_reasons".to_owned(),
+        status: if matched > 0 && apply == ApplyMode::DryRun {
+            "would_fix"
+        } else {
+            "pass"
+        }
+        .to_owned(),
+        detail,
     }
 }
 
@@ -281,6 +411,9 @@ pub fn run_fix_with_options(opts: &FixOptions) -> FixReport {
         }),
     }
 
+    // 2b. Add reason = "..." placeholders before clippy --fix runs.
+    steps.push(fix_allow_reasons(&cwd, apply));
+
     // 3. Clippy auto-fix when --apply is set.
     if is_apply {
         let clippy_args = [
@@ -324,6 +457,7 @@ pub fn run_fix_with_options(opts: &FixOptions) -> FixReport {
         strict: StrictMode::Normal,
         exclude: Vec::new(),
         rules_filter: Vec::new(),
+        changed_only: false,
     });
     steps.push(FixStep {
         name: "static_audit".to_owned(),

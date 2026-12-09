@@ -3,8 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::assets::{CLIPPY_TOML, DENY_TOML, JUSTFILE, LINTS_TOML};
-use crate::cli::{ApplyMode, OutputMode};
+use crate::cli::{ApplyMode, OutputMode, OverwriteMode};
 use crate::fs_util::{iso8601_now, resolve_cwd};
+use crate::init::{HooksMode, InitOptions, plan_init};
 use crate::json::JsonValue;
 
 pub const VALID_KINDS: &[&str] = &[
@@ -403,6 +404,9 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut mode = OutputMode::Human;
     let mut apply = ApplyMode::Apply;
     let mut dir = resolve_cwd(None);
+    let mut linker: Option<String> = None;
+    let mut ci: Option<String> = None;
+    let mut hooks = HooksMode::None;
     let mut positional: Vec<String> = Vec::new();
 
     let mut idx = 0;
@@ -412,6 +416,18 @@ pub fn run_cli(args: &[String]) -> i32 {
             mode = OutputMode::Json;
         } else if arg == "--dry-run" {
             apply = ApplyMode::DryRun;
+        } else if arg == "--hooks" {
+            hooks = HooksMode::InstallPreCommit;
+        } else if arg == "--linker" && idx + 1 < args.len() {
+            linker = Some(args[idx + 1].as_str().to_owned());
+            idx += 1;
+        } else if let Some(val) = arg.strip_prefix("--linker=") {
+            linker = Some(val.to_owned());
+        } else if arg == "--ci" && idx + 1 < args.len() {
+            ci = Some(args[idx + 1].as_str().to_owned());
+            idx += 1;
+        } else if let Some(val) = arg.strip_prefix("--ci=") {
+            ci = Some(val.to_owned());
         } else if (arg == "--dir" || arg == "--cwd") && idx + 1 < args.len() {
             dir = resolve_cwd(Some(Path::new(&args[idx + 1])));
             idx += 1;
@@ -438,6 +454,29 @@ pub fn run_cli(args: &[String]) -> i32 {
         dir,
         apply,
     });
+
+    if report.exit_code == 0
+        && apply == ApplyMode::Apply
+        && (linker.is_some() || ci.is_some() || hooks == HooksMode::InstallPreCommit)
+        && let Some(proj_path) = &report.path
+    {
+        let init_rep = plan_init(&InitOptions {
+            cwd: proj_path.to_path_buf(),
+            apply,
+            overwrite: OverwriteMode::Preserve,
+            linker,
+            ci,
+            hooks,
+        });
+        if init_rep.exit_code != 0 {
+            if mode == OutputMode::Json {
+                println!("{}", init_rep.to_json().to_pretty_string());
+            } else if let Some(err) = init_rep.error {
+                eprintln!("Error: {err}");
+            }
+            return init_rep.exit_code;
+        }
+    }
 
     match mode {
         OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),

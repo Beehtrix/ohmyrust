@@ -37,6 +37,33 @@ fn bytes_to_mb(bytes: u64) -> f64 {
     (raw * 100.0).round() / 100.0
 }
 
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+}
+
+fn collect_incremental_dirs(target_dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if !is_real_dir(target_dir) {
+        return dirs;
+    }
+    let tmp_dir = target_dir.join("tmp");
+    if is_real_dir(&tmp_dir) {
+        dirs.push(tmp_dir);
+    }
+    if let Ok(entries) = std::fs::read_dir(target_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_real_dir(&path) {
+                let inc = path.join("incremental");
+                if is_real_dir(&inc) {
+                    dirs.push(inc);
+                }
+            }
+        }
+    }
+    dirs
+}
+
 pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> CleanReport {
     let cwd = resolve_cwd(cwd_opt);
     let threshold_mb = if min_mb.is_finite() && min_mb >= 0.0 {
@@ -45,7 +72,7 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
         0.0
     };
     let target_dir = cwd.join("target");
-    let exists = target_dir.exists();
+    let exists = is_real_dir(&target_dir);
     let size_before = if exists {
         dir_size_bytes(&target_dir)
     } else {
@@ -60,7 +87,9 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
     let mut strategy = "none".to_owned();
     let mut action_result = None;
 
-    if is_apply && mb_before < threshold_mb {
+    if !exists {
+        strategy = "skipped".to_owned();
+    } else if is_apply && mb_before < threshold_mb {
         strategy = "skipped".to_owned();
         action_result = Some(CleanActionResult {
             exit_code: 0,
@@ -108,6 +137,35 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
                 output: head_chars(&text, 1500),
             });
         }
+    } else if exists {
+        let inc_dirs = collect_incremental_dirs(&target_dir);
+        if !inc_dirs.is_empty() {
+            strategy = "builtin-incremental".to_owned();
+            let reclaim_bytes: u64 = inc_dirs.iter().map(|d| dir_size_bytes(d)).sum();
+            let reclaim_mb = bytes_to_mb(reclaim_bytes);
+            if is_apply {
+                let mut removed = 0_usize;
+                for d in &inc_dirs {
+                    if std::fs::remove_dir_all(d).is_ok() {
+                        removed += 1;
+                    }
+                }
+                action_result = Some(CleanActionResult {
+                    exit_code: 0,
+                    output: format!(
+                        "Removed {removed} incremental/tmp cache dir(s) (~{reclaim_mb} MB)."
+                    ),
+                });
+            } else {
+                action_result = Some(CleanActionResult {
+                    exit_code: 0,
+                    output: format!(
+                        "Dry-run: would remove {} incremental/tmp cache dir(s) (~{reclaim_mb} MB). Pass --apply to clean.",
+                        inc_dirs.len()
+                    ),
+                });
+            }
+        }
     }
 
     let size_after = if is_apply && exists {
@@ -121,11 +179,15 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
     } else {
         2048.0
     };
-    let status = if strategy == "none" && exists && mb_before > warn_threshold_mb {
+    let action_failed = action_result.as_ref().is_some_and(|r| r.exit_code != 0);
+    let status = if action_failed {
+        "fail"
+    } else if strategy == "none" && exists && mb_before > warn_threshold_mb {
         "degraded"
     } else {
         "ok"
     };
+    let exit_code = if action_failed { 2 } else { 0 };
     let recommendation = if strategy == "none" && exists {
         Some(
             "Install cargo-gc (single repo) or cargo-steward (multi-worktree) to keep ./target bounded."
@@ -137,7 +199,7 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
 
     CleanReport {
         status: status.to_owned(),
-        exit_code: 0,
+        exit_code,
         cwd,
         target_exists: exists,
         target_mb_before: mb_before,

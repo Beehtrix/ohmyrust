@@ -5,14 +5,18 @@ use std::path::PathBuf;
 use crate::VERSION;
 use crate::audit::{AuditOptions, run_audit};
 use crate::clean::run_clean;
-use crate::cli::{ApplyMode, StrictMode};
+use crate::cli::{ApplyMode, OverwriteMode, StrictMode};
 use crate::deps::analyze_deps;
 use crate::doctor::run_doctor;
+use crate::fix::{FixOptions, PinGitMode, run_fix_with_options};
 use crate::gate::{GateOptions, run_gate};
+use crate::init::{HooksMode, InitOptions, plan_init};
 use crate::json::{JsonValue, parse_json};
 use crate::mcp_install::{McpInstallAction, McpInstallScope, run_mcp_install};
 use crate::port::analyze_port;
 use crate::scaffold::{ScaffoldOptions, scaffold_project};
+use crate::timings::{TimingsAction, analyze_timings};
+use crate::waive::add_waiver;
 
 fn json_rpc_result(id: JsonValue, result: JsonValue) -> JsonValue {
     JsonValue::from_pairs(vec![
@@ -63,6 +67,57 @@ fn tool_def(name: &str, description: &str, input_schema: JsonValue) -> JsonValue
     ])
 }
 
+fn prop_str(desc: &str) -> JsonValue {
+    JsonValue::from_pairs(vec![
+        ("type", JsonValue::String("string".to_owned())),
+        ("description", JsonValue::String(desc.to_owned())),
+    ])
+}
+
+fn prop_bool(desc: &str) -> JsonValue {
+    JsonValue::from_pairs(vec![
+        ("type", JsonValue::String("boolean".to_owned())),
+        ("description", JsonValue::String(desc.to_owned())),
+    ])
+}
+
+fn prop_num(desc: &str) -> JsonValue {
+    JsonValue::from_pairs(vec![
+        ("type", JsonValue::String("number".to_owned())),
+        ("description", JsonValue::String(desc.to_owned())),
+    ])
+}
+
+fn prop_str_array(desc: &str) -> JsonValue {
+    JsonValue::from_pairs(vec![
+        ("type", JsonValue::String("array".to_owned())),
+        (
+            "items",
+            JsonValue::from_pairs(vec![("type", JsonValue::String("string".to_owned()))]),
+        ),
+        ("description", JsonValue::String(desc.to_owned())),
+    ])
+}
+
+fn schema_props(props: Vec<(&str, JsonValue)>, required: Vec<&str>) -> JsonValue {
+    let mut pairs = vec![
+        ("type", JsonValue::String("object".to_owned())),
+        ("properties", JsonValue::from_pairs(props)),
+    ];
+    if !required.is_empty() {
+        pairs.push((
+            "required",
+            JsonValue::Array(
+                required
+                    .into_iter()
+                    .map(|r| JsonValue::String(r.to_owned()))
+                    .collect(),
+            ),
+        ));
+    }
+    JsonValue::from_pairs(pairs)
+}
+
 fn tools_list() -> JsonValue {
     let tools = vec![
         tool_def(
@@ -71,19 +126,99 @@ fn tools_list() -> JsonValue {
             schema_cwd(),
         ),
         tool_def(
+            "ohmyrust_init",
+            "Scaffold clippy.toml, [lints], deny.toml, justfile, CI, and git pre-commit hook.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    ("apply", prop_bool("Write files (default false = dry-run)")),
+                    ("linker", prop_str("Optional fast linker: mold or lld")),
+                    ("ci", prop_str("Optional CI template: github")),
+                    ("hooks", prop_bool("Install git pre-commit hook")),
+                ],
+                Vec::new(),
+            ),
+        ),
+        tool_def(
             "ohmyrust_audit",
-            "Run 18-rule zero-compile static analysis on a Rust project.",
-            schema_cwd(),
+            "Run 20-rule zero-compile static analysis on a Rust project.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    ("strict", prop_bool("Fail on warnings as well as errors")),
+                    ("changed", prop_bool("Scan only git-changed files")),
+                    (
+                        "exclude",
+                        prop_str_array("Relative paths/prefixes to exclude"),
+                    ),
+                    ("rule", prop_str_array("Filter to specific rule IDs")),
+                ],
+                Vec::new(),
+            ),
+        ),
+        tool_def(
+            "ohmyrust_waive",
+            "Record a justified rule waiver in .ohmyrust/project.json.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    ("rule", prop_str("Rule ID to waive (e.g. CLONE_DENSITY)")),
+                    ("reason", prop_str("Justification for the waiver")),
+                    ("file", prop_str("Optional relative file path")),
+                ],
+                vec!["rule", "reason"],
+            ),
+        ),
+        tool_def(
+            "ohmyrust_fix",
+            "Apply BeautifulRust configs, rustfmt, clippy --fix, wrapper resolution, and git dep pinning.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    ("apply", prop_bool("Apply fixes (default false = dry-run)")),
+                    (
+                        "resolve_wrapper",
+                        prop_str("Keep single RUSTC_WRAPPER (kache, sccache, cargo-steward)"),
+                    ),
+                    (
+                        "pin_git",
+                        prop_bool("Pin unpinned git dependencies to current HEAD"),
+                    ),
+                ],
+                Vec::new(),
+            ),
         ),
         tool_def(
             "ohmyrust_gate",
             "Run verification gate (audit, fmt, clippy, test, deny, machete).",
-            schema_cwd(),
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    ("strict", prop_bool("Fail on warnings or degraded tools")),
+                    (
+                        "skip",
+                        prop_str_array("Gate steps to skip (e.g. deny, machete)"),
+                    ),
+                    ("fail_fast", prop_bool("Stop on first failing gate step")),
+                ],
+                Vec::new(),
+            ),
         ),
         tool_def(
             "ohmyrust_deps",
             "Inspect Cargo.lock for duplicate crate versions.",
             schema_cwd(),
+        ),
+        tool_def(
+            "ohmyrust_timings",
+            "Analyze cargo build --timings slowest compiled crates.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    ("run", prop_bool("Run cargo build --timings first")),
+                ],
+                Vec::new(),
+            ),
         ),
         tool_def(
             "ohmyrust_port",
@@ -93,47 +228,37 @@ fn tools_list() -> JsonValue {
         tool_def(
             "ohmyrust_clean",
             "Measure ./target size and compact stale artifacts.",
-            schema_cwd(),
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    (
+                        "apply",
+                        prop_bool("Compact stale artifacts (default false = dry-run)"),
+                    ),
+                    (
+                        "min_mb",
+                        prop_num("Minimum ./target size in MB before compacting"),
+                    ),
+                ],
+                Vec::new(),
+            ),
         ),
         tool_def(
             "ohmyrust_new",
             "Scaffold a lint-clean Rust project (cli, lib, service, workspace, rune-gui, gpui, iced, egui).",
-            JsonValue::from_pairs(vec![
-                ("type", JsonValue::String("object".to_owned())),
-                (
-                    "required",
-                    JsonValue::Array(vec![
-                        JsonValue::String("kind".to_owned()),
-                        JsonValue::String("name".to_owned()),
-                    ]),
-                ),
-                (
-                    "properties",
-                    JsonValue::from_pairs(vec![
-                        (
-                            "kind",
-                            JsonValue::from_pairs(vec![(
-                                "type",
-                                JsonValue::String("string".to_owned()),
-                            )]),
+            schema_props(
+                vec![
+                    (
+                        "kind",
+                        prop_str(
+                            "Template kind: cli, lib, service, workspace, rune-gui, gpui, iced, egui",
                         ),
-                        (
-                            "name",
-                            JsonValue::from_pairs(vec![(
-                                "type",
-                                JsonValue::String("string".to_owned()),
-                            )]),
-                        ),
-                        (
-                            "cwd",
-                            JsonValue::from_pairs(vec![(
-                                "type",
-                                JsonValue::String("string".to_owned()),
-                            )]),
-                        ),
-                    ]),
-                ),
-            ]),
+                    ),
+                    ("name", prop_str("Project name")),
+                    ("cwd", prop_str("Parent directory")),
+                ],
+                vec!["kind", "name"],
+            ),
         ),
     ];
 
@@ -144,34 +269,141 @@ fn arg_str(args: &BTreeMap<String, JsonValue>, key: &str) -> Option<String> {
     args.get(key).and_then(JsonValue::as_str).map(str::to_owned)
 }
 
+fn arg_bool(args: &BTreeMap<String, JsonValue>, key: &str) -> Option<bool> {
+    match args.get(key) {
+        Some(JsonValue::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+fn arg_f64(args: &BTreeMap<String, JsonValue>, key: &str) -> Option<f64> {
+    match args.get(key) {
+        Some(JsonValue::Number(n)) => Some(*n),
+        Some(JsonValue::Integer(i)) => Some(*i as f64),
+        _ => None,
+    }
+}
+
+fn arg_str_list(args: &BTreeMap<String, JsonValue>, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(JsonValue::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(JsonValue::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonValue, String> {
     let cwd_opt = arg_str(args, "cwd").map(PathBuf::from);
+    let cwd = cwd_opt.clone().unwrap_or_else(|| PathBuf::from("."));
     let payload = match name {
         "ohmyrust_doctor" => run_doctor(cwd_opt.as_deref()).to_json(),
-        "ohmyrust_audit" => run_audit(&AuditOptions {
-            cwd: cwd_opt.unwrap_or_else(|| PathBuf::from(".")),
-            strict: StrictMode::Normal,
-            exclude: Vec::new(),
-            rules_filter: Vec::new(),
-        })
-        .to_json(),
-        "ohmyrust_gate" => run_gate(&GateOptions {
-            cwd: cwd_opt.unwrap_or_else(|| PathBuf::from(".")),
-            strict: StrictMode::Normal,
-            timeout_secs: 120,
-            skip: Vec::new(),
-        })
-        .to_json(),
+        "ohmyrust_init" => {
+            let apply = if arg_bool(args, "apply").unwrap_or(false) {
+                ApplyMode::Apply
+            } else {
+                ApplyMode::DryRun
+            };
+            let hooks = if arg_bool(args, "hooks").unwrap_or(false) {
+                HooksMode::InstallPreCommit
+            } else {
+                HooksMode::None
+            };
+            plan_init(&InitOptions {
+                cwd,
+                apply,
+                overwrite: OverwriteMode::Preserve,
+                linker: arg_str(args, "linker"),
+                ci: arg_str(args, "ci"),
+                hooks,
+            })
+            .to_json()
+        }
+        "ohmyrust_audit" => {
+            let strict = if arg_bool(args, "strict").unwrap_or(false) {
+                StrictMode::Strict
+            } else {
+                StrictMode::Normal
+            };
+            run_audit(&AuditOptions {
+                cwd,
+                strict,
+                exclude: arg_str_list(args, "exclude"),
+                rules_filter: arg_str_list(args, "rule"),
+                changed_only: arg_bool(args, "changed").unwrap_or(false),
+            })
+            .to_json()
+        }
+        "ohmyrust_waive" => {
+            let rule = arg_str(args, "rule").ok_or_else(|| "Missing required 'rule'".to_owned())?;
+            let reason =
+                arg_str(args, "reason").ok_or_else(|| "Missing required 'reason'".to_owned())?;
+            let file = arg_str(args, "file");
+            add_waiver(&cwd, &rule, &reason, file.as_deref())?
+        }
+        "ohmyrust_fix" => {
+            let apply = if arg_bool(args, "apply").unwrap_or(false) {
+                ApplyMode::Apply
+            } else {
+                ApplyMode::DryRun
+            };
+            let pin_git = if arg_bool(args, "pin_git").unwrap_or(false) {
+                PinGitMode::Pin
+            } else {
+                PinGitMode::Skip
+            };
+            run_fix_with_options(&FixOptions {
+                cwd,
+                apply,
+                resolve_wrapper: arg_str(args, "resolve_wrapper"),
+                pin_git,
+            })
+            .to_json()
+        }
+        "ohmyrust_gate" => {
+            let strict = if arg_bool(args, "strict").unwrap_or(false) {
+                StrictMode::Strict
+            } else {
+                StrictMode::Normal
+            };
+            run_gate(&GateOptions {
+                cwd,
+                strict,
+                timeout_secs: 120,
+                skip: arg_str_list(args, "skip"),
+                fail_fast: arg_bool(args, "fail_fast").unwrap_or(false),
+            })
+            .to_json()
+        }
         "ohmyrust_deps" => analyze_deps(cwd_opt.as_deref()).to_json(),
+        "ohmyrust_timings" => {
+            let action = if arg_bool(args, "run").unwrap_or(false) {
+                TimingsAction::RunBuild
+            } else {
+                TimingsAction::InspectOnly
+            };
+            analyze_timings(cwd_opt.as_deref(), action).to_json()
+        }
         "ohmyrust_port" => analyze_port(cwd_opt.as_deref()).to_json(),
-        "ohmyrust_clean" => run_clean(cwd_opt.as_deref(), ApplyMode::DryRun, 0.0).to_json(),
+        "ohmyrust_clean" => {
+            let apply = if arg_bool(args, "apply").unwrap_or(false) {
+                ApplyMode::Apply
+            } else {
+                ApplyMode::DryRun
+            };
+            let min_mb = arg_f64(args, "min_mb").unwrap_or(0.0).max(0.0);
+            run_clean(cwd_opt.as_deref(), apply, min_mb).to_json()
+        }
         "ohmyrust_new" => {
             let kind = arg_str(args, "kind").unwrap_or_else(|| "cli".to_owned());
             let proj_name = arg_str(args, "name");
             scaffold_project(&ScaffoldOptions {
                 kind,
                 name: proj_name,
-                dir: cwd_opt.unwrap_or_else(|| PathBuf::from(".")),
+                dir: cwd,
                 apply: ApplyMode::Apply,
             })
             .to_json()
@@ -179,24 +411,39 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
         other => return Err(format!("Unknown tool: {other}")),
     };
 
-    Ok(JsonValue::from_pairs(vec![(
+    let is_error = payload.as_object().is_some_and(|obj| {
+        obj.get("status")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|s| s == "error" || s == "fail")
+            || obj
+                .get("exit_code")
+                .and_then(|v| match v {
+                    JsonValue::Integer(i) => Some(*i),
+                    _ => None,
+                })
+                .is_some_and(|c| c != 0)
+    });
+
+    let mut pairs = vec![(
         "content",
         JsonValue::Array(vec![JsonValue::from_pairs(vec![
             ("type", JsonValue::String("text".to_owned())),
             ("text", JsonValue::String(payload.to_pretty_string())),
         ])]),
-    )]))
+    )];
+    if is_error {
+        pairs.push(("isError", JsonValue::Bool(true)));
+    }
+    Ok(JsonValue::from_pairs(pairs))
 }
 
 pub fn handle_mcp_request(line: &str) -> Option<String> {
     let Ok(val) = parse_json(line) else {
-        return Some(
-            json_rpc_error(JsonValue::Null, -32700, "Parse error").to_pretty_compact_line(),
-        );
+        return Some(json_rpc_error(JsonValue::Null, -32700, "Parse error").to_compact_string());
     };
     let Some(obj) = val.as_object() else {
         return Some(
-            json_rpc_error(JsonValue::Null, -32600, "Invalid Request").to_pretty_compact_line(),
+            json_rpc_error(JsonValue::Null, -32600, "Invalid Request").to_compact_string(),
         );
     };
 
@@ -238,33 +485,24 @@ pub fn handle_mcp_request(line: &str) -> Option<String> {
                 .and_then(JsonValue::as_str)
                 .unwrap_or("");
             let empty = BTreeMap::new();
-            let args = params
-                .and_then(|p| p.get("arguments"))
-                .and_then(JsonValue::as_object)
-                .unwrap_or(&empty);
-            match execute_tool(tool_name, args) {
-                Ok(res) => json_rpc_result(id, res),
-                Err(msg) => json_rpc_error(id, -32602, &msg),
+            let args_res = match params.and_then(|p| p.get("arguments")) {
+                None | Some(JsonValue::Null) => Ok(&empty),
+                Some(v) => v
+                    .as_object()
+                    .ok_or("Invalid arguments: expected JSON object"),
+            };
+            match args_res {
+                Ok(args) => match execute_tool(tool_name, args) {
+                    Ok(res) => json_rpc_result(id, res),
+                    Err(msg) => json_rpc_error(id, -32602, &msg),
+                },
+                Err(msg) => json_rpc_error(id, -32602, msg),
             }
         }
         other => json_rpc_error(id, -32601, &format!("Method not found: {other}")),
     };
 
-    Some(response.to_pretty_compact_line())
-}
-
-trait CompactLine {
-    fn to_pretty_compact_line(&self) -> String;
-}
-
-impl CompactLine for JsonValue {
-    fn to_pretty_compact_line(&self) -> String {
-        self.to_pretty_string()
-            .lines()
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
+    Some(response.to_compact_string())
 }
 
 pub fn run_cli(args: &[String]) -> i32 {

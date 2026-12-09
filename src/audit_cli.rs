@@ -169,6 +169,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut min_score: Option<u32> = None;
     let mut exclude = Vec::new();
     let mut rules_filter = Vec::new();
+    let mut changed_only = false;
 
     let mut idx = 0;
     while idx < args.len() {
@@ -201,6 +202,8 @@ pub fn run_cli(args: &[String]) -> i32 {
             min_score = Some(s.min(100));
         } else if arg == "--strict" {
             strict = StrictMode::Strict;
+        } else if arg == "--changed" {
+            changed_only = true;
         } else if arg == "--list-rules" {
             list_rules = true;
         } else if arg == "--cwd" && idx + 1 < args.len() {
@@ -254,6 +257,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         strict,
         exclude,
         rules_filter,
+        changed_only,
     });
 
     if let Some(min) = min_score

@@ -295,10 +295,11 @@ mod tests {
         strict: StrictMode::Strict,
         exclude: vec!["generated".to_owned()],
         rules_filter: Vec::new(),
+        changed_only: false,
     });
 
     assert_eq!(report.exit_code, 2);
-    assert_eq!(RULES.len(), 18);
+    assert_eq!(RULES.len(), 20);
 
     let rules_hit: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
     for expected in [
@@ -346,6 +347,7 @@ mod tests {
         strict: StrictMode::Normal,
         exclude: vec!["generated".to_owned()],
         rules_filter: vec!["PRINTLN_IN_LIB".to_owned()],
+        changed_only: false,
     });
     assert_eq!(after_waive.findings.len(), 0);
     assert_eq!(after_waive.waived_count, 1);
@@ -389,6 +391,7 @@ fn scaffold_creates_all_templates_and_passes_rustfmt_and_audit() {
             strict: StrictMode::Strict,
             exclude: Vec::new(),
             rules_filter: Vec::new(),
+            changed_only: false,
         });
         assert_eq!(
             audit.exit_code, 0,
@@ -416,6 +419,7 @@ fn gate_fails_without_cargo_toml_and_passes_on_real_zero_dep_binary() {
         strict: StrictMode::Normal,
         timeout_secs: 30,
         skip: Vec::new(),
+        fail_fast: false,
     });
     assert_eq!(missing.exit_code, 2);
 
@@ -437,6 +441,7 @@ fn gate_fails_without_cargo_toml_and_passes_on_real_zero_dep_binary() {
         strict: StrictMode::Normal,
         timeout_secs: 60,
         skip: vec!["machete".to_owned()],
+        fail_fast: false,
     });
     assert_eq!(
         pass_report.exit_code, 0,
@@ -511,6 +516,7 @@ fn audit_catches_transmute_hardcoded_secret_large_file_and_github_format() {
         strict: StrictMode::Strict,
         exclude: Vec::new(),
         rules_filter: Vec::new(),
+        changed_only: false,
     });
     let hit: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
     assert!(hit.contains(&"TRANSMUTE_USAGE"));
@@ -713,4 +719,278 @@ fn mcp_install_supports_all_harnesses_and_preserves_existing_configs() {
         fs::read_to_string(tmp.0.join(".codex/config.toml")).expect("read codex after");
     assert!(codex_after.contains("model = \"gpt-5\""));
     assert!(!codex_after.contains("[mcp_servers.ohmyrust]"));
+}
+
+#[test]
+fn audit_handles_multiline_signatures_and_sync_mutex_in_async_file() {
+    let tmp = TempGuard(temp_dir("audit-multiline"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"ml\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nfoo = {\n  git = \"https://example.com/foo\"\n}\n",
+    )
+    .expect("write Cargo.toml");
+
+    let lib_rs = r#"
+pub fn multiline_api(
+    _a: i32,
+    flag: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _ = std::fs::create_dir_all(
+        "tmp",
+    );
+    Ok(())
+}
+
+pub fn sync_helper() {
+    let _m = std::sync::Mutex::new(1);
+}
+
+pub async fn async_ok() {}
+"#;
+    fs::write(tmp.0.join("src/lib.rs"), lib_rs).expect("write lib.rs");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    let rules: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(
+        rules.contains(&"RAW_BOOL_PARAM"),
+        "expected RAW_BOOL_PARAM in {rules:?}"
+    );
+    assert!(
+        rules.contains(&"BOX_DYN_ERROR_API"),
+        "expected BOX_DYN_ERROR_API in {rules:?}"
+    );
+    assert!(
+        rules.contains(&"SILENT_ERROR_DROP"),
+        "expected SILENT_ERROR_DROP in {rules:?}"
+    );
+    assert!(
+        rules.contains(&"UNPINNED_GIT_DEP"),
+        "expected UNPINNED_GIT_DEP in {rules:?}"
+    );
+    assert!(
+        !rules.contains(&"MUTEX_ACROSS_AWAIT"),
+        "sync_helper mutex should not trigger MUTEX_ACROSS_AWAIT: {rules:?}"
+    );
+}
+
+#[test]
+fn timings_aggregates_duplicate_crate_units_and_mcp_exposes_new_tools() {
+    let html = r#"<script>const UNIT_DATA = [{"name": "serde", "duration": 1.25}, {"name": "serde", "duration": 2.50}, {"name": "syn", "duration": 3.00}];</script>"#;
+    let parsed = ohmyrust::timings::parse_timing_html(html);
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].name, "serde");
+    assert!((parsed[0].duration_secs - 3.75).abs() < 0.01);
+
+    let list_resp =
+        ohmyrust::mcp::handle_mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .expect("tools/list response");
+    for tool in [
+        "ohmyrust_init",
+        "ohmyrust_fix",
+        "ohmyrust_waive",
+        "ohmyrust_timings",
+    ] {
+        assert!(list_resp.contains(tool), "missing MCP tool {tool}");
+    }
+}
+
+#[test]
+fn gate_fail_fast_stops_after_static_audit_failure() {
+    let tmp = TempGuard(temp_dir("gate-fail-fast"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"ff\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/main.rs"),
+        "fn main() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write main.rs");
+
+    let report = ohmyrust::gate::run_gate(&ohmyrust::gate::GateOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        timeout_secs: 30,
+        skip: Vec::new(),
+        fail_fast: true,
+    });
+    assert_eq!(report.exit_code, 2);
+    assert_eq!(report.gates.len(), 1);
+    assert_eq!(report.gates[0].name, "static_audit");
+    assert_eq!(report.gates[0].status, "fail");
+}
+
+#[test]
+fn inline_waiver_and_post_edit_hook_work() {
+    let tmp = TempGuard(temp_dir("inline-waiver"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"iw\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/main.rs"),
+        "fn main() {\n    // ohmyrust:allow PROD_UNWRAP reason=\"guaranteed by static invariant\"\n    let _ = Some(1).unwrap();\n}\n",
+    )
+    .expect("write main.rs");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert_eq!(report.errors, 0);
+    assert_eq!(report.waived_count, 1);
+
+    let init_res = ohmyrust::init::plan_init(&ohmyrust::init::InitOptions {
+        cwd: tmp.0.clone(),
+        apply: ApplyMode::Apply,
+        overwrite: ohmyrust::cli::OverwriteMode::Preserve,
+        linker: None,
+        ci: None,
+        hooks: ohmyrust::init::HooksMode::InstallPreCommit,
+    });
+    assert_eq!(init_res.exit_code, 0);
+    let hook =
+        fs::read_to_string(tmp.0.join(".ohmyrust/hooks/post-edit.sh")).expect("read post-edit.sh");
+    assert!(hook.contains("ohmyrust audit --changed --strict"));
+}
+
+#[test]
+fn audit_catches_unbounded_channel_and_openssl_and_clean_uses_builtin_fallback() {
+    let tmp = TempGuard(temp_dir("new-rules-clean"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"nrc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nopenssl-sys = \"0.9\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/main.rs"),
+        "fn main() {\n    let (_tx, _rx) = std::sync::mpsc::channel::<i32>();\n}\n",
+    )
+    .expect("write main.rs");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    let rules: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(
+        rules.contains(&"UNBOUNDED_CHANNEL"),
+        "missing UNBOUNDED_CHANNEL in {rules:?}"
+    );
+    assert!(
+        rules.contains(&"OPENSSL_SYS_DEP"),
+        "missing OPENSSL_SYS_DEP in {rules:?}"
+    );
+
+    let inc_dir = tmp.0.join("target/debug/incremental");
+    fs::create_dir_all(&inc_dir).expect("mkdir incremental");
+    fs::write(inc_dir.join("cache.bin"), vec![1_u8; 4096]).expect("write cache.bin");
+    let clean_rep = ohmyrust::clean::run_clean(Some(&tmp.0), ApplyMode::Apply, 0.0);
+    assert_eq!(clean_rep.exit_code, 0);
+    if clean_rep.strategy == "builtin-incremental" {
+        assert!(!inc_dir.exists());
+    }
+}
+
+#[test]
+fn security_hardening_fs_json_audit_and_mcp_error_paths() {
+    use std::path::{Path, PathBuf};
+
+    // 1. normalize_path preserves relative .. and clamps root ..
+    assert_eq!(
+        ohmyrust::fs_util::normalize_path(Path::new("../../foo/./bar")),
+        PathBuf::from("../../foo/bar")
+    );
+    assert_eq!(
+        ohmyrust::fs_util::normalize_path(Path::new("/a/../../etc")),
+        PathBuf::from("/etc")
+    );
+
+    // 2. JSON surrogate pairs, full float precision, depth limit, leading zeros
+    let parsed = ohmyrust::json::parse_json(r#"{"emoji":"\uD83D\uDE00","val":0.125}"#)
+        .expect("parse surrogate and float");
+    let serialized = parsed.to_pretty_string();
+    assert!(serialized.contains("😀"));
+    assert!(serialized.contains("0.125"));
+    assert!(ohmyrust::json::parse_json("01").is_err());
+    let deep = "[".repeat(200) + &"]".repeat(200);
+    assert!(ohmyrust::json::parse_json(&deep).is_err());
+
+    // 3. Audit edge cases: bounded channel OK, panic![] caught, char literals stripped, tokio::test(...) exempted
+    let tmp = TempGuard(temp_dir("sec-audit"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"sa\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    let src = r#"
+pub fn bounded_ok() {
+    let _ = tokio::sync::mpsc::channel::<i32>(100);
+    let _c1 = '\'';
+    let _c2 = '🦀';
+    let _s = "ignore .unwrap() after char literal";
+}
+
+pub fn macro_bracket() {
+    panic!["boom"];
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn async_test_exempt() {
+    let _ = Some(1).unwrap();
+}
+"#;
+    fs::write(tmp.0.join("src/lib.rs"), src).expect("write lib.rs");
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    let rules: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(
+        !rules.contains(&"UNBOUNDED_CHANNEL"),
+        "bounded channel flagged: {rules:?}"
+    );
+    assert!(
+        !rules.contains(&"PROD_UNWRAP"),
+        "test unwrap or char escape leaked: {rules:?}"
+    );
+    assert!(
+        rules.contains(&"PROD_PANIC_MACRO"),
+        "panic![] missed: {rules:?}"
+    );
+
+    // 4. MCP invalid arguments & isError propagation
+    let bad_args = ohmyrust::mcp::handle_mcp_request(
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ohmyrust_doctor","arguments":"not-an-obj"}}"#,
+    )
+    .expect("bad args response");
+    assert!(bad_args.contains("-32602"));
+
+    let fail_call = ohmyrust::mcp::handle_mcp_request(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ohmyrust_gate","arguments":{"cwd":"/nonexistent/path/xyz"}}}"#,
+    )
+    .expect("fail call response");
+    assert!(fail_call.contains("\"isError\":true"));
 }

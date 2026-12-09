@@ -148,7 +148,8 @@ pub fn plan_init(opts: &InitOptions) -> InitReport {
 
     let cargo_toml = fs::read_to_string(&cargo_toml_path).unwrap_or_default();
     let is_workspace = has_section_prefix(&cargo_toml, "[workspace]");
-    let has_lints = has_section_prefix(&cargo_toml, "[lints.")
+    let has_lints = has_section_prefix(&cargo_toml, "[lints]")
+        || has_section_prefix(&cargo_toml, "[lints.")
         || has_section_prefix(&cargo_toml, "[workspace.lints");
 
     if !has_lints {
@@ -293,7 +294,7 @@ pub fn plan_init(opts: &InitOptions) -> InitReport {
         });
     }
 
-    if opts.hooks == HooksMode::InstallPreCommit && cwd.join(".git").exists() {
+    if opts.hooks == HooksMode::InstallPreCommit && cwd.join(".git").is_dir() {
         let hook_path = cwd.join(".git").join("hooks").join("pre-commit");
         let exists = hook_path.exists();
         if exists && !force {
@@ -311,6 +312,27 @@ pub fn plan_init(opts: &InitOptions) -> InitReport {
                 path: hook_path,
                 reason: None,
                 content: Some(hook_script.to_owned()),
+            });
+        }
+    }
+
+    if opts.hooks == HooksMode::InstallPreCommit {
+        let agent_hook_path = cwd.join(".ohmyrust").join("hooks").join("post-edit.sh");
+        let exists = agent_hook_path.exists();
+        if exists && !force {
+            actions.push(InitAction {
+                action_type: "skip".to_owned(),
+                path: agent_hook_path,
+                reason: Some("already exists".to_owned()),
+                content: None,
+            });
+        } else {
+            let agent_hook = "#!/usr/bin/env sh\nset -e\nohmyrust audit --changed --strict\n";
+            actions.push(InitAction {
+                action_type: if exists { "overwrite" } else { "create" }.to_owned(),
+                path: agent_hook_path,
+                reason: None,
+                content: Some(agent_hook.to_owned()),
             });
         }
     }
@@ -363,7 +385,7 @@ pub fn plan_init(opts: &InitOptions) -> InitReport {
                 };
             }
             #[cfg(unix)]
-            if action.path.ends_with("pre-commit") {
+            if action.path.ends_with("pre-commit") || action.path.ends_with("post-edit.sh") {
                 use std::os::unix::fs::PermissionsExt;
                 if let Ok(meta) = fs::metadata(&action.path) {
                     let mut perms = meta.permissions();

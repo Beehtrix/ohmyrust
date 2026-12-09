@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::cli::OutputMode;
+use crate::deps::analyze_deps;
 use crate::fs_util::{resolve_cwd, run_command_with_timeout};
-use crate::json::JsonValue;
+use crate::json::{JsonValue, parse_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingsAction {
@@ -51,30 +53,54 @@ fn find_latest_timing_html(cwd: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-/// Extract crate timing entries from `cargo build --timings` HTML (`UNIT_DATA` JSON array).
+/// Extract and aggregate crate timing entries from `cargo build --timings` HTML (`UNIT_DATA` JSON array).
 pub fn parse_timing_html(html: &str) -> Vec<CrateTiming> {
-    let mut results = Vec::new();
     let Some(start) = html.find("UNIT_DATA") else {
-        return results;
+        return Vec::new();
     };
     let rest = &html[start..];
     let Some(arr_start) = rest.find('[') else {
-        return results;
+        return Vec::new();
     };
     let slice = &rest[arr_start..];
-    let end = slice.find("];").unwrap_or(slice.len());
-    let body = &slice[..end];
+    let end = slice.find("];").map_or(slice.len(), |idx| idx + 1);
+    let array_src = &slice[..end];
 
-    for chunk in body.split('{').skip(1) {
-        let name = extract_json_str_field(chunk, "\"name\"");
-        let dur = extract_json_num_field(chunk, "\"duration\"");
-        if let (Some(n), Some(d)) = (name, dur) {
-            results.push(CrateTiming {
-                name: n,
-                duration_secs: (d * 100.0).round() / 100.0,
-            });
+    let mut totals: BTreeMap<String, f64> = BTreeMap::new();
+    if let Ok(JsonValue::Array(items)) = parse_json(array_src) {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(name) = obj.get("name").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            let dur = match obj.get("duration") {
+                Some(JsonValue::Number(n)) => Some(*n),
+                Some(JsonValue::Integer(i)) => Some(*i as f64),
+                _ => None,
+            };
+            if let Some(d) = dur {
+                *totals.entry(name.to_owned()).or_insert(0.0) += d;
+            }
+        }
+    } else {
+        for chunk in array_src.split('{').skip(1) {
+            let name = extract_json_str_field(chunk, "\"name\"");
+            let dur = extract_json_num_field(chunk, "\"duration\"");
+            if let (Some(n), Some(d)) = (name, dur) {
+                *totals.entry(n).or_insert(0.0) += d;
+            }
         }
     }
+
+    let mut results: Vec<CrateTiming> = totals
+        .into_iter()
+        .map(|(name, total)| CrateTiming {
+            name,
+            duration_secs: (total * 100.0).round() / 100.0,
+        })
+        .collect();
 
     results.sort_by(|a, b| {
         b.duration_secs
@@ -168,6 +194,25 @@ pub fn analyze_timings(cwd_opt: Option<&Path>, action: TimingsAction) -> Timings
 
     let html = fs::read_to_string(&report_path).unwrap_or_default();
     let slowest_crates = parse_timing_html(&html);
+    let deps = analyze_deps(Some(&cwd));
+    let overlap_note = if !deps.duplicates.is_empty() && !slowest_crates.is_empty() {
+        let dup_names: Vec<&str> = deps.duplicates.iter().map(|d| d.name.as_str()).collect();
+        let slow_dups: Vec<&str> = slowest_crates
+            .iter()
+            .filter(|c| dup_names.contains(&c.name.as_str()))
+            .map(|c| c.name.as_str())
+            .collect();
+        if slow_dups.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "Duplicate versions detected in slow crates ({}); consider cargo-hakari or feature unification.",
+                slow_dups.join(", ")
+            ))
+        }
+    } else {
+        None
+    };
 
     TimingsReport {
         status: "ok".to_owned(),
@@ -175,7 +220,7 @@ pub fn analyze_timings(cwd_opt: Option<&Path>, action: TimingsAction) -> Timings
         cwd,
         report_path: Some(report_path),
         slowest_crates,
-        note: None,
+        note: overlap_note,
     }
 }
 

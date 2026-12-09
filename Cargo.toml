@@ -11,6 +11,10 @@ keywords = ["rust", "cargo", "ai-agent", "linter", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 exclude = ["docs/", ".ohmyrust/"]
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ binary-ext }"
+pkg-fmt = "bin"
+
 [dependencies]
 
 [lints.rust]

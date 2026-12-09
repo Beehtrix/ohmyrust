@@ -20,6 +20,18 @@
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 reference guides">
   <img src="https://img.shields.io/badge/agents-6%20supported-161614" alt="6 coding agents">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9532f" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/Made%20in-T%C3%BCrkiye%20%F0%9F%87%B9%F0%9F%87%B7-E30A17" alt="Made in Türkiye">
+</p>
+
+<p align="center">
+  <strong>Languages:</strong>
+  <a href="README.md">English</a> ·
+  <a href="README.tr.md">Türkçe</a> ·
+  <a href="README.de.md">Deutsch</a> ·
+  <a href="README.fr.md">Français</a> ·
+  <a href="README.es.md">Español</a> ·
+  <a href="README.ja.md">日本語</a> ·
+  <a href="README.zh-CN.md">中文</a>
 </p>
 
 ---
@@ -141,7 +153,7 @@ ohmyrust port --cwd /path/to/repo --json
 
 Counts files and lines by language, detects FFI/WASM bridges (`pyo3`, `maturin`, `napi`, `wasm-bindgen`, `cxx`), and recommends `fast-anything` vs `rust-anything`.
 
-### 5. `clean` — Measure &amp; Compact `./target`
+### 6. `clean` — Measure &amp; Compact `./target`
 
 ```bash
 ohmyrust clean --cwd /path/to/rust-project --apply --min-mb 500 --json
@@ -149,14 +161,14 @@ ohmyrust clean --cwd /path/to/rust-project --apply --min-mb 500 --json
 
 Measures `./target` disk size and compacts stale build artifacts via `cargo-gc` or `cargo-steward`.
 
-### 6. `gate` — Run the Verification Gate
+### 7. `gate` — Run the Verification Gate
 
 ```bash
-ohmyrust gate --cwd /path/to/rust-project --strict --json
+ohmyrust gate --cwd /path/to/rust-project --strict --fail-fast --json
 ohmyrust gate --skip deny,machete
 ```
 
-Runs `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete` (with `--timeout` protection)—reporting `pass`, `fail`, or `degraded` per gate.
+Runs `audit`, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo nextest run` + `cargo test --doc` (or `cargo test`), `cargo deny check`, and `cargo machete` (with `--timeout` and `--fail-fast` protection)—reporting `pass`, `fail`, or `degraded` per gate.
 
 ---
 
@@ -169,8 +181,8 @@ ohmyrust mcp
 ```
 
 - `deps`: Parses `Cargo.lock` for duplicate crate versions.
-- `timings`: Parses `cargo build --timings` HTML to list the slowest compiled crates.
-- `mcp`: Runs a zero-dependency stdio JSON-RPC 2.0 MCP server exposing `ohmyrust_doctor`, `ohmyrust_audit`, `ohmyrust_gate`, `ohmyrust_deps`, `ohmyrust_port`, `ohmyrust_clean`, and `ohmyrust_new`.
+- `timings`: Parses `cargo build --timings` HTML to aggregate and list the slowest compiled crates (with duplicate-crate `cargo-hakari` hints).
+- `mcp`: Runs a zero-dependency stdio JSON-RPC 2.0 MCP server exposing `ohmyrust_doctor`, `ohmyrust_init`, `ohmyrust_audit`, `ohmyrust_waive`, `ohmyrust_fix`, `ohmyrust_gate`, `ohmyrust_deps`, `ohmyrust_timings`, `ohmyrust_port`, `ohmyrust_clean`, and `ohmyrust_new`.
 
 ---
 

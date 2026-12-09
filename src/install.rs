@@ -150,11 +150,13 @@ pub fn run_cli(args: &[String]) -> i32 {
 
     if let Some(proj_opt) = project_dir.clone() {
         let base_dir = resolve_cwd(proj_opt.as_deref());
-        let is_copilot = target_name.as_deref() == Some("copilot");
-        let dest = if is_copilot {
-            base_dir.join(".github").join("skills").join("ohmyrust")
-        } else {
-            base_dir.join(".agents").join("skills").join("ohmyrust")
+        let dest = match target_name.as_deref() {
+            None | Some("agents") => base_dir.join(".agents").join("skills").join("ohmyrust"),
+            Some("copilot") => base_dir.join(".github").join("skills").join("ohmyrust"),
+            Some(other) => {
+                eprintln!("Unknown project target '{other}'. Valid: agents, copilot");
+                return 1;
+            }
         };
 
         if action == InstallAction::Uninstall {
@@ -165,6 +167,15 @@ pub fn run_cli(args: &[String]) -> i32 {
                 return 1;
             }
             println!("{prefix}Removed -> {}", dest.display());
+            if with_mcp {
+                return run_mcp_install(
+                    project_dir,
+                    target_name.as_deref(),
+                    mcp_scope,
+                    mcp_action,
+                    apply,
+                );
+            }
             return 0;
         }
 
@@ -202,6 +213,9 @@ pub fn run_cli(args: &[String]) -> i32 {
                 return 1;
             }
             println!("{prefix}Removed ({name}) -> {}", dest.display());
+            if with_mcp {
+                return run_mcp_install(None, Some(&name), mcp_scope, mcp_action, apply);
+            }
             return 0;
         }
         if apply == ApplyMode::Apply

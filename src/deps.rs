@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::cli::OutputMode;
-use crate::fs_util::resolve_cwd;
-use crate::json::JsonValue;
+use crate::fs_util::{probe_command, resolve_cwd, run_command_with_timeout};
+use crate::json::{JsonValue, parse_json};
 
 #[derive(Debug, Clone)]
 pub struct DuplicateCrate {
@@ -95,6 +96,9 @@ pub fn analyze_deps(cwd_opt: Option<&Path>) -> DepsReport {
         pkg_versions.entry(n).or_default().push(v);
     }
 
+    let has_openssl_sys = pkg_versions.contains_key("openssl-sys");
+    let has_native_tls = pkg_versions.contains_key("native-tls");
+
     let mut duplicates = Vec::new();
     for (name, mut versions) in pkg_versions {
         versions.sort();
@@ -109,6 +113,35 @@ pub fn analyze_deps(cwd_opt: Option<&Path>) -> DepsReport {
         recommendations.push(format!(
             "Found {} duplicate crate(s) in Cargo.lock; run `cargo tree -d` or `cargo deny check bans` to inspect.",
             duplicates.len()
+        ));
+    }
+    if has_openssl_sys || has_native_tls {
+        recommendations.push(
+            "Detected openssl-sys/native-tls in Cargo.lock; prefer pure-Rust `rustls` to simplify cross-compilation."
+                .to_owned(),
+        );
+    }
+    if probe_command("cargo", &["audit", "--version"]).is_some()
+        && let Ok(res) = run_command_with_timeout(
+            "cargo",
+            &["audit", "--json", "--no-fetch"],
+            Some(&cwd),
+            Duration::from_secs(15),
+        )
+        && let Ok(val) = parse_json(&res.stdout)
+        && let Some(vulns) = val
+            .as_object()
+            .and_then(|o| o.get("vulnerabilities"))
+            .and_then(JsonValue::as_object)
+            .and_then(|v| v.get("count"))
+        && let Some(count_str) = match vulns {
+            JsonValue::Integer(i) if *i > 0 => Some(i.to_string()),
+            JsonValue::Number(n) if *n > 0.0 => Some(format!("{n:.0}")),
+            _ => None,
+        }
+    {
+        recommendations.push(format!(
+            "cargo-audit (offline DB) reported {count_str} vulnerability/advisory hit(s); run `cargo audit`."
         ));
     }
 

@@ -27,11 +27,13 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     for comp in path.components() {
         match comp {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push(comp);
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    let _ = out.pop();
                 }
-            }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                None | Some(Component::ParentDir | Component::CurDir) => out.push(comp),
+            },
             other => out.push(other),
         }
     }
@@ -48,8 +50,36 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Refusing to overwrite symlink {}", path.display()),
+        ));
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{nanos}", std::process::id()));
+    fs::write(&tmp_path, content)?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        drop(fs::remove_file(&tmp_path));
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub fn dir_size_bytes(dir: &Path) -> u64 {
-    if !dir.exists() {
+    let Ok(root_meta) = fs::symlink_metadata(dir) else {
+        return 0;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return 0;
     }
     let mut total: u64 = 0;
@@ -105,15 +135,32 @@ pub fn probe_command(cmd: &str, args: &[&str]) -> Option<String> {
             let line = r
                 .stdout
                 .lines()
-                .next()
-                .or_else(|| r.stderr.lines().next())
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .find(|s| !s.is_empty())
+                .or_else(|| r.stderr.lines().map(str::trim).find(|s| !s.is_empty()))
                 .unwrap_or("installed");
             Some(line.to_owned())
         }
         _ => None,
     }
+}
+
+fn read_pipe_bounded(pipe_opt: Option<impl Read>, max_bytes: usize) -> String {
+    let Some(mut pipe) = pipe_opt else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    while buf.len() < max_bytes {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let take = n.min(max_bytes - buf.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 pub fn run_command_with_timeout(
@@ -137,20 +184,9 @@ pub fn run_command_with_timeout(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let stdout_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let stderr_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
+    const MAX_PIPE_BYTES: usize = 8 * 1024 * 1024;
+    let stdout_handle = thread::spawn(move || read_pipe_bounded(stdout_pipe, MAX_PIPE_BYTES));
+    let stderr_handle = thread::spawn(move || read_pipe_bounded(stderr_pipe, MAX_PIPE_BYTES));
 
     let mut timed_out = false;
     let status = loop {
@@ -168,8 +204,31 @@ pub fn run_command_with_timeout(
         }
     };
 
-    let stdout = stdout_handle.join().unwrap_or_default();
-    let stderr = stderr_handle.join().unwrap_or_default();
+    let (stdout, stderr) = if timed_out {
+        // Avoid hanging forever if a grandchild holds stdout/stderr open.
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while (!stdout_handle.is_finished() || !stderr_handle.is_finished())
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let out = if stdout_handle.is_finished() {
+            stdout_handle.join().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let err = if stderr_handle.is_finished() {
+            stderr_handle.join().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        (out, err)
+    } else {
+        (
+            stdout_handle.join().unwrap_or_default(),
+            stderr_handle.join().unwrap_or_default(),
+        )
+    };
     let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let exit_code = status.and_then(|s| s.code()).unwrap_or(1);
 
@@ -219,10 +278,10 @@ pub fn ensure_gitignore_entry(cwd: &Path, entry: &str) -> std::io::Result<bool> 
         }
         updated.push_str(entry);
         updated.push('\n');
-        fs::write(&gitignore_path, updated)?;
+        atomic_write(&gitignore_path, updated.as_bytes())?;
         Ok(true)
     } else {
-        fs::write(&gitignore_path, format!("{entry}\n"))?;
+        atomic_write(&gitignore_path, format!("{entry}\n").as_bytes())?;
         Ok(true)
     }
 }

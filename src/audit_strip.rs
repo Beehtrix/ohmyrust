@@ -94,23 +94,28 @@ pub fn strip_comments_and_strings(lines: &[&str]) -> Vec<String> {
                 }
             }
 
-            // Char literal: 'x' or '\...' (avoid matching lifetimes like 'a)
+            // Char literal: 'x', '🦀', or '\...' (avoid matching lifetimes like 'a)
             if b == b'\'' {
                 if next == Some(b'\\') {
-                    let search_end = (i + 11).min(bytes.len());
-                    if let Some(rel_end) = bytes[i + 2..search_end].iter().position(|&c| c == b'\'')
+                    let search_start = (i + 3).min(bytes.len());
+                    let search_end = (i + 13).min(bytes.len());
+                    if let Some(rel_end) = bytes[search_start..search_end]
+                        .iter()
+                        .position(|&c| c == b'\'')
                     {
                         out.push_str("''");
-                        i = i + 2 + rel_end + 1;
+                        i = search_start + rel_end + 1;
                         continue;
                     }
-                } else if let Some(ch) = next
-                    && ch != b'\''
-                    && bytes.get(i + 2) == Some(&b'\'')
+                } else if let Some(rest_char) = line.get(i + 1..).and_then(|s| s.chars().next())
+                    && rest_char != '\''
                 {
-                    out.push_str("''");
-                    i += 3;
-                    continue;
+                    let close_idx = i + 1 + rest_char.len_utf8();
+                    if bytes.get(close_idx) == Some(&b'\'') {
+                        out.push_str("''");
+                        i = close_idx + 1;
+                        continue;
+                    }
                 }
             }
 
@@ -136,6 +141,9 @@ pub fn strip_comments_and_strings(lines: &[&str]) -> Vec<String> {
 }
 
 pub fn contains_word(haystack: &str, word: &str) -> bool {
+    if word.is_empty() {
+        return false;
+    }
     let bytes = haystack.as_bytes();
     let wlen = word.len();
     let mut start = 0;
@@ -196,7 +204,12 @@ pub fn has_macro_call(code: &str, macro_name: &str) -> bool {
         let abs = start + pos;
         let before_ok = abs == 0 || !is_ident_byte(bytes[abs - 1]);
         let after = &code[abs + needle.len()..];
-        if before_ok && after.trim_start().starts_with('(') {
+        if before_ok
+            && matches!(
+                after.trim_start().as_bytes().first(),
+                Some(b'(' | b'[' | b'{')
+            )
+        {
             return true;
         }
         start = abs + needle.len();
@@ -211,8 +224,10 @@ pub fn has_hardcoded_secret(raw_line: &str) -> bool {
     }
     const PREFIXES: &[&str] = &["AKIA", "ghp_", "github_pat_", "sk-proj-"];
     for pat in PREFIXES {
-        if let Some(pos) = raw_line.find(pat) {
-            let after = &raw_line[pos + pat.len()..];
+        let mut start = 0;
+        while let Some(pos) = raw_line[start..].find(pat) {
+            let abs = start + pos;
+            let after = &raw_line[abs + pat.len()..];
             let token_len = after
                 .bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
@@ -220,6 +235,7 @@ pub fn has_hardcoded_secret(raw_line: &str) -> bool {
             if token_len >= 12 && (raw_line.contains('"') || raw_line.contains('\'')) {
                 return true;
             }
+            start = abs + pat.len();
         }
     }
     let has_pem_begin = raw_line.contains("-----BEGIN ");

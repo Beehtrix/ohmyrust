@@ -13,6 +13,7 @@ pub struct GateOptions {
     pub strict: StrictMode,
     pub timeout_secs: u64,
     pub skip: Vec<String>,
+    pub fail_fast: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +127,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         strict: opts.strict,
         exclude: Vec::new(),
         rules_filter: Vec::new(),
+        changed_only: false,
     });
     let audit_score = audit_report.score;
 
@@ -159,7 +161,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         });
     }
 
-    if !is_skipped("fmt") {
+    if !is_skipped("fmt") && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail")) {
         gates.push(run_check(
             "fmt",
             "cargo",
@@ -169,7 +171,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         ));
     }
 
-    if !is_skipped("clippy") {
+    if !is_skipped("clippy") && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail")) {
         gates.push(run_check(
             "clippy",
             "cargo",
@@ -192,16 +194,18 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         .any(|l| l.trim_start().starts_with("[workspace]") || l.trim_start().starts_with("[lib]"))
         || cwd.join("src").join("lib.rs").exists();
 
-    if !is_skipped("test") {
+    if !is_skipped("test") && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail")) {
         if probe_command("cargo", &["nextest", "--version"]).is_some() {
-            gates.push(run_check(
+            let nextest_step = run_check(
                 "nextest",
                 "cargo",
                 &["nextest", "run", "--no-tests=warn"],
                 &cwd,
                 opts.timeout_secs,
-            ));
-            if has_lib_or_workspace {
+            );
+            let nextest_failed = nextest_step.status == "fail";
+            gates.push(nextest_step);
+            if has_lib_or_workspace && !(opts.fail_fast && nextest_failed) {
                 gates.push(run_check(
                     "doctest",
                     "cargo",
@@ -221,7 +225,10 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         }
     }
 
-    if !is_skipped("deny") && cwd.join("deny.toml").exists() {
+    if !is_skipped("deny")
+        && cwd.join("deny.toml").exists()
+        && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail"))
+    {
         if probe_command("cargo", &["deny", "--version"]).is_some() {
             gates.push(run_check(
                 "deny",
@@ -235,7 +242,7 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         }
     }
 
-    if !is_skipped("machete") {
+    if !is_skipped("machete") && !(opts.fail_fast && gates.iter().any(|g| g.status == "fail")) {
         if probe_command("cargo", &["machete", "--version"]).is_some() {
             gates.push(run_check(
                 "machete",
@@ -361,6 +368,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut strict = StrictMode::Normal;
     let mut timeout_secs = 120_u64;
     let mut skip = Vec::new();
+    let mut fail_fast = false;
 
     let mut idx = 0;
     while idx < args.len() {
@@ -369,6 +377,8 @@ pub fn run_cli(args: &[String]) -> i32 {
             mode = OutputMode::Json;
         } else if arg == "--strict" {
             strict = StrictMode::Strict;
+        } else if arg == "--fail-fast" {
+            fail_fast = true;
         } else if arg == "--cwd" && idx + 1 < args.len() {
             cwd = resolve_cwd(Some(Path::new(&args[idx + 1])));
             idx += 1;
@@ -410,6 +420,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         strict,
         timeout_secs,
         skip,
+        fail_fast,
     });
 
     match mode {
