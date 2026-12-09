@@ -6,6 +6,7 @@ use crate::audit::{AuditOptions, Severity, run_audit};
 use crate::cli::{ArgCursor, OutputMode, StrictMode, push_csv};
 use crate::fs_util::{
     probe_command, resolve_cwd, run_command_with_timeout, sanitize_terminal_text, tail_chars,
+    write_stdout_line,
 };
 use crate::json::{JsonValue, parse_json};
 use crate::receipt::{
@@ -599,16 +600,20 @@ pub fn run_cli(args: &[String]) -> i32 {
     });
 
     match mode {
-        OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),
+        OutputMode::Json => {
+            write_stdout_line(&report.to_json().to_pretty_string());
+        }
         OutputMode::Human => {
             if let Some(err) = &report.error {
                 eprintln!("Error: {err}");
             } else {
-                println!(
+                if !write_stdout_line(&format!(
                     "ohmyrust gate — {} ({})",
                     report.status.as_str().to_uppercase(),
                     report.cwd.display()
-                );
+                )) {
+                    return report.exit_code;
+                }
                 for g in &report.gates {
                     let extra = if let Some(r) = &g.reason {
                         format!(" ({r})")
@@ -617,24 +622,27 @@ pub fn run_cli(args: &[String]) -> i32 {
                     } else {
                         String::new()
                     };
-                    println!(
+                    if !write_stdout_line(&format!(
                         "  - {}: {}{extra}",
                         g.name,
                         g.status.as_str().to_uppercase()
-                    );
+                    )) {
+                        return report.exit_code;
+                    }
                     if let Some(out) = &g.output
                         && !out.is_empty()
+                        && !write_stdout_line(&sanitize_terminal_text(out))
                     {
-                        println!("{}", sanitize_terminal_text(out));
+                        return report.exit_code;
                     }
                 }
                 if let Some(ref receipt) = report.receipt
                     && receipt.tainted
                 {
-                    println!(
+                    write_stdout_line(&format!(
                         "  [TAINTED RECEIPT] {}",
                         sanitize_terminal_text(&receipt.taint_reasons.join("; "))
-                    );
+                    ));
                 }
             }
         }

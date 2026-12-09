@@ -308,6 +308,23 @@ pub fn sanitize_terminal_text(s: &str) -> String {
     out
 }
 
+/// Writes a single line to stdout, returning `false` on `BrokenPipe` instead of panicking.
+pub fn write_stdout_line(line: &str) -> bool {
+    use std::io::{ErrorKind, Write as _};
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{line}") {
+        Ok(()) => true,
+        Err(err) if err.kind() == ErrorKind::BrokenPipe => false,
+        Err(err) => {
+            drop(writeln!(
+                std::io::stderr().lock(),
+                "ohmyrust: stdout write error: {err}"
+            ));
+            false
+        }
+    }
+}
+
 pub fn has_gitignore_entry(content: &str, entry: &str) -> bool {
     let bare = entry.trim_end_matches('/');
     content.lines().any(|line| {

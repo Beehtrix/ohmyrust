@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::audit::{AuditOptions, AuditReport, RULES, Severity, run_audit};
 use crate::cli::{ArgCursor, StrictMode, push_csv};
-use crate::fs_util::{resolve_cwd, sanitize_terminal_text};
+use crate::fs_util::{resolve_cwd, sanitize_terminal_text, write_stdout_line};
 use crate::json::JsonValue;
 
 impl AuditReport {
@@ -208,11 +208,18 @@ pub fn run_cli(args: &[String]) -> i32 {
                         ])
                     })
                     .collect();
-                println!("{}", JsonValue::Array(list).to_pretty_string());
+                write_stdout_line(&JsonValue::Array(list).to_pretty_string());
             }
             AuditFormat::Human | AuditFormat::Github | AuditFormat::Sarif => {
                 for r in RULES {
-                    println!("{:<24} {:<6} {}", r.id, r.severity.as_str(), r.summary);
+                    if !write_stdout_line(&format!(
+                        "{:<24} {:<6} {}",
+                        r.id,
+                        r.severity.as_str(),
+                        r.summary
+                    )) {
+                        break;
+                    }
                 }
             }
         }
@@ -235,22 +242,28 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 
     match format {
-        AuditFormat::Json => println!("{}", report.to_json().to_pretty_string()),
-        AuditFormat::Sarif => println!("{}", to_sarif(&report).to_pretty_string()),
+        AuditFormat::Json => {
+            write_stdout_line(&report.to_json().to_pretty_string());
+        }
+        AuditFormat::Sarif => {
+            write_stdout_line(&to_sarif(&report).to_pretty_string());
+        }
         AuditFormat::Github => {
             for f in &report.findings {
                 let level = match f.severity {
                     Severity::Error => "error",
                     Severity::Warn => "warning",
                 };
-                println!(
+                if !write_stdout_line(&format!(
                     "::{level} file={},line={}::[{}] {}",
                     f.file, f.line, f.rule, f.message
-                );
+                )) {
+                    break;
+                }
             }
         }
         AuditFormat::Human => {
-            println!(
+            if !write_stdout_line(&format!(
                 "ohmyrust audit — {} (score: {}/100, {} files, {} lines, {} errors, {} warnings)",
                 report.status.to_uppercase(),
                 report.score,
@@ -258,16 +271,20 @@ pub fn run_cli(args: &[String]) -> i32 {
                 report.lines_scanned,
                 report.errors,
                 report.warnings
-            );
+            )) {
+                return report.exit_code;
+            }
             for f in &report.findings {
-                println!(
+                if !write_stdout_line(&format!(
                     "  [{}] {}:{} ({}) {}",
                     f.severity.as_str().to_uppercase(),
                     sanitize_terminal_text(&f.file),
                     f.line,
                     f.rule,
                     sanitize_terminal_text(&f.message)
-                );
+                )) {
+                    break;
+                }
             }
         }
     }
