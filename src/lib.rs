@@ -3,6 +3,7 @@ pub mod audit;
 mod audit_anti_cheat;
 mod audit_cargo;
 pub mod audit_cli;
+pub mod audit_scope;
 pub mod audit_strip;
 pub mod clean;
 pub mod cli;
