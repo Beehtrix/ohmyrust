@@ -4,6 +4,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ohmyrust::audit::{AuditOptions, RULES, Severity, audit_file, run_audit};
+use ohmyrust::audit_scope::Scope;
 use ohmyrust::clean::run_clean;
 use ohmyrust::cli::{ApplyMode, OverwriteMode, StrictMode};
 use ohmyrust::deps::analyze_deps;
@@ -541,6 +542,7 @@ fn audit_catches_transmute_hardcoded_secret_large_file_and_github_format() {
     assert_eq!(gh.status.code(), Some(2));
     let out = String::from_utf8_lossy(&gh.stdout);
     assert!(out.contains("::error file=src/main.rs"));
+    assert!(out.contains("[scope=production]"));
 }
 
 #[test]
@@ -645,6 +647,7 @@ fn deps_timings_mcp_sarif_hooks_and_resolve_wrapper_work() {
     let sarif_out = String::from_utf8_lossy(&sarif.stdout);
     assert!(sarif_out.contains("\"version\": \"2.1.0\""));
     assert!(sarif_out.contains("PROD_UNWRAP"));
+    assert!(sarif_out.contains("\"scope\": \"production\""));
 
     // 6. MCP JSON-RPC request handling
     let init_reply =
@@ -1207,10 +1210,34 @@ fn anneal_inspired_anti_cheat_and_receipt_work() {
         .expect("invalid request response");
     assert!(missing_method.contains("-32600"), "{missing_method}");
 
-    let inspect_req = format!(
-        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"ohmyrust_inspect","arguments":{{"cwd":"{}"}}}}}}"#,
-        tmp.0.display()
-    );
+    let inspect_req = ohmyrust::json::JsonValue::from_pairs(vec![
+        (
+            "jsonrpc",
+            ohmyrust::json::JsonValue::String("2.0".to_owned()),
+        ),
+        ("id", ohmyrust::json::JsonValue::Integer(11)),
+        (
+            "method",
+            ohmyrust::json::JsonValue::String("tools/call".to_owned()),
+        ),
+        (
+            "params",
+            ohmyrust::json::JsonValue::from_pairs(vec![
+                (
+                    "name",
+                    ohmyrust::json::JsonValue::String("ohmyrust_inspect".to_owned()),
+                ),
+                (
+                    "arguments",
+                    ohmyrust::json::JsonValue::from_pairs(vec![(
+                        "cwd",
+                        ohmyrust::json::JsonValue::String(tmp.0.to_string_lossy().into_owned()),
+                    )]),
+                ),
+            ]),
+        ),
+    ])
+    .to_compact_string();
     let inspect_res = ohmyrust::mcp::handle_mcp_request(&inspect_req).expect("inspect response");
     assert!(inspect_res.contains("taint_reasons"), "{inspect_res}");
 
@@ -1231,4 +1258,154 @@ fn anneal_inspired_anti_cheat_and_receipt_work() {
         .output()
         .expect("run ohmyrust inspect --diff");
     assert_eq!(diff_bin.status.code(), Some(2));
+}
+
+#[test]
+fn audit_scopes_suppress_production_rules_and_report_scope_metadata() {
+    let tmp = TempGuard(temp_dir("audit-scope-precision"));
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"scope-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+
+    let production_trigger =
+        "pub fn f(flag: bool) { let _ = Some(1).unwrap(); dbg!(flag); panic!(\"boom\"); }\n";
+    let scope_fixtures = [
+        ("src/prod.rs", Scope::Production),
+        ("tests/integration.rs", Scope::Test),
+        ("src/helper_tests.rs", Scope::Test),
+        ("src/helper_test.rs", Scope::Test),
+        ("benches/bench.rs", Scope::Bench),
+        ("examples/demo.rs", Scope::Example),
+        ("build.rs", Scope::BuildScript),
+    ];
+    for (rel_path, _) in scope_fixtures {
+        let full_path = tmp.0.join(rel_path);
+        fs::create_dir_all(full_path.parent().expect("fixture parent"))
+            .expect("create fixture directory");
+        fs::write(full_path, production_trigger).expect("write scope fixture");
+    }
+    fs::write(
+        tmp.0.join("src/conditional.rs"),
+        "#[cfg(test)]\nmod tests { fn test_only() { let _ = Some(1).unwrap(); panic!(\"test\"); } }\n",
+    )
+    .expect("write cfg(test) fixture");
+
+    fs::write(
+        tmp.0.join("tests/specific_inner.rs"),
+        "#![allow(clippy::many_single_char_names)]\nfn test() {}\n",
+    )
+    .expect("write specific inner allow");
+    fs::write(
+        tmp.0.join("tests/broad_inner.rs"),
+        "#![allow(\n    warnings,\n)]\nfn test() {}\n",
+    )
+    .expect("write broad multiline inner allow");
+    fs::write(
+        tmp.0.join("src/multiline_allow.rs"),
+        "#[allow(\n    dead_code,\n)]\nfn helper() {}\n",
+    )
+    .expect("write multiline allow");
+    fs::write(
+        tmp.0.join("src/waiver.rs"),
+        "fn waived() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write waiver fixture");
+    fs::create_dir_all(tmp.0.join(".ohmyrust")).expect("create project config directory");
+    fs::write(
+        tmp.0.join(".ohmyrust/project.json"),
+        r#"{"waivers":[{"rule":"PROD_UNWRAP","reason":"ok"}]}"#,
+    )
+    .expect("write trivial project waiver");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    for (rel_path, expected_scope) in scope_fixtures {
+        let file_findings: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.file == rel_path)
+            .collect();
+        assert!(
+            file_findings
+                .iter()
+                .all(|finding| finding.scope == expected_scope),
+            "unexpected finding scope for {rel_path}: {file_findings:?}"
+        );
+        let has_unwrap = file_findings
+            .iter()
+            .any(|finding| finding.rule == "PROD_UNWRAP");
+        let has_panic = file_findings
+            .iter()
+            .any(|finding| finding.rule == "PROD_PANIC_MACRO");
+        if expected_scope == Scope::Production {
+            assert!(
+                has_unwrap && has_panic,
+                "production rules missing: {file_findings:?}"
+            );
+        } else if expected_scope == Scope::BuildScript {
+            assert!(
+                !has_unwrap && !has_panic,
+                "build-script exemption failed: {file_findings:?}"
+            );
+        } else {
+            assert!(
+                !has_unwrap && !has_panic,
+                "non-production rule leaked: {file_findings:?}"
+            );
+        }
+    }
+    assert!(
+        report.findings.iter().any(|finding| {
+            finding.file == "tests/specific_inner.rs"
+                && finding.rule == "ALLOW_WITHOUT_REASON"
+                && finding.scope == Scope::Test
+                && finding.severity == Severity::Warn
+        }),
+        "specific inner allow should only produce a test-scoped warning"
+    );
+    assert!(
+        !report.findings.iter().any(|finding| {
+            finding.file == "tests/specific_inner.rs" && finding.rule == "BROAD_ALLOW_SUPPRESSION"
+        }),
+        "specific inner lint must not be labeled broad"
+    );
+    assert!(
+        report.findings.iter().any(|finding| {
+            finding.file == "tests/broad_inner.rs"
+                && finding.rule == "BROAD_ALLOW_SUPPRESSION"
+                && finding.scope == Scope::Test
+        }),
+        "multiline broad group allow should still be detected"
+    );
+    assert!(
+        report.findings.iter().any(|finding| {
+            finding.file == "src/multiline_allow.rs" && finding.rule == "ALLOW_WITHOUT_REASON"
+        }),
+        "multiline allow without reason was missed"
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| { finding.file == "src/waiver.rs" && finding.rule == "PROD_UNWRAP" }),
+        "trivial project waiver must not suppress the finding"
+    );
+    assert!(report.findings.iter().any(|finding| {
+        finding.file == ".ohmyrust/project.json" && finding.rule == "TRIVIAL_WAIVER_REASON"
+    }));
+    assert!(report.production_lines_scanned > 0);
+    assert!(report.findings_by_scope.contains_key("production"));
+    assert!(report.findings_by_scope.contains_key("test"));
+    let json = report.to_json().to_pretty_string();
+    assert!(json.contains("\"scope\": \"production\""), "{json}");
+    assert!(json.contains("\"production_lines_scanned\""), "{json}");
+    assert!(json.contains("\"findings_by_scope\""), "{json}");
+    assert!(json.contains("\"density_per_kloc\""), "{json}");
 }
