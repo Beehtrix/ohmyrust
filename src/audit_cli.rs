@@ -23,9 +23,21 @@ impl AuditReport {
                         JsonValue::Integer(i64::try_from(f.line).unwrap_or(0)),
                     ),
                     ("message", JsonValue::String(f.message.clone())),
+                    ("scope", JsonValue::String(f.scope.as_str().to_owned())),
                 ])
             })
             .collect();
+        let scope_counts = JsonValue::from_pairs(
+            self.findings_by_scope
+                .iter()
+                .map(|(scope, count)| {
+                    (
+                        scope.as_str(),
+                        JsonValue::Integer(i64::try_from(*count).unwrap_or(0)),
+                    )
+                })
+                .collect(),
+        );
 
         JsonValue::from_pairs(vec![
             ("status", JsonValue::String(self.status.clone())),
@@ -43,6 +55,12 @@ impl AuditReport {
                 "lines_scanned",
                 JsonValue::Integer(i64::try_from(self.lines_scanned).unwrap_or(0)),
             ),
+            (
+                "production_lines_scanned",
+                JsonValue::Integer(i64::try_from(self.production_lines_scanned).unwrap_or(0)),
+            ),
+            ("findings_by_scope", scope_counts),
+            ("density_per_kloc", JsonValue::Number(self.density_per_kloc)),
             (
                 "errors",
                 JsonValue::Integer(i64::try_from(self.errors).unwrap_or(0)),
@@ -96,6 +114,13 @@ fn to_sarif(report: &AuditReport) -> JsonValue {
                 (
                     "message",
                     JsonValue::from_pairs(vec![("text", JsonValue::String(f.message.clone()))]),
+                ),
+                (
+                    "properties",
+                    JsonValue::from_pairs(vec![(
+                        "scope",
+                        JsonValue::String(f.scope.as_str().to_owned()),
+                    )]),
                 ),
                 (
                     "locations",
@@ -255,22 +280,35 @@ pub fn run_cli(args: &[String]) -> i32 {
                     Severity::Warn => "warning",
                 };
                 if !write_stdout_line(&format!(
-                    "::{level} file={},line={}::[{}] {}",
-                    f.file, f.line, f.rule, f.message
+                    "::{level} file={},line={}::[{}][scope={}] {}",
+                    f.file,
+                    f.line,
+                    f.rule,
+                    f.scope.as_str(),
+                    f.message
                 )) {
                     break;
                 }
             }
         }
         AuditFormat::Human => {
+            let scope_summary = report
+                .findings_by_scope
+                .iter()
+                .map(|(scope, count)| format!("{scope}:{count}"))
+                .collect::<Vec<_>>()
+                .join(", ");
             if !write_stdout_line(&format!(
-                "ohmyrust audit — {} (score: {}/100, {} files, {} lines, {} errors, {} warnings)",
+                "ohmyrust audit — {} (score: {}/100, {} files, {} lines, {} production lines, {} errors, {} warnings, density {:.1}/KLOC; scopes: {})",
                 report.status.to_uppercase(),
                 report.score,
                 report.files_scanned,
                 report.lines_scanned,
+                report.production_lines_scanned,
                 report.errors,
-                report.warnings
+                report.warnings,
+                report.density_per_kloc,
+                scope_summary
             )) {
                 return report.exit_code;
             }

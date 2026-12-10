@@ -2,6 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::audit::{Finding, MatchKind, RuleDef, Severity, Waiver, collect_files, normalize_rel};
+use crate::audit_anti_cheat::is_trivial_reason;
+use crate::audit_scope::{Scope, classify_path};
 use crate::audit_strip::{contains_word, is_ident_byte};
 use crate::json::{JsonValue, parse_json};
 
@@ -210,6 +212,7 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     severity: Severity::Warn,
                     file: rel.clone(),
                     line,
+                    scope: classify_path(&rel),
                     message: "Git dependency without rev= or tag= (e.g. anomalyco/rune should pin a dev rev).".to_owned(),
                 });
             }
@@ -276,6 +279,7 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     severity: Severity::Warn,
                     file: rel.clone(),
                     line: start_line,
+                    scope: classify_path(&rel),
                     message: "Git dependency without rev= or tag= (e.g. anomalyco/rune should pin a dev rev).".to_owned(),
                 });
             }
@@ -289,6 +293,7 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     severity: Severity::Warn,
                     file: rel.clone(),
                     line: start_line,
+                    scope: classify_path(&rel),
                     message: "Library crate enables tokio features=[\"full\"]; enable only needed features.".to_owned(),
                 });
             }
@@ -298,6 +303,7 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     severity: Severity::Warn,
                     file: rel.clone(),
                     line: start_line,
+                    scope: classify_path(&rel),
                     message:
                         "Avoid wildcard \"*\" dependency version; pin a concrete semver range."
                             .to_owned(),
@@ -309,6 +315,7 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     severity: Severity::Warn,
                     file: rel.clone(),
                     line: start_line,
+                    scope: classify_path(&rel),
                     message: "Prefer pure-Rust rustls over openssl/openssl-sys to avoid C toolchain & ABI issues.".to_owned(),
                 });
             }
@@ -321,6 +328,7 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     severity: Severity::Warn,
                     file: rel.clone(),
                     line: start_line,
+                    scope: classify_path(&rel),
                     message: "overflow-checks = false disables runtime integer overflow checks; keep enabled or document invariant.".to_owned(),
                 });
             }
@@ -358,21 +366,26 @@ fn strip_toml_inline_comment(line: &str) -> &str {
 }
 
 pub(crate) fn load_waivers(cwd: &Path) -> Vec<Waiver> {
+    load_waivers_with_findings(cwd).0
+}
+
+pub(crate) fn load_waivers_with_findings(cwd: &Path) -> (Vec<Waiver>, Vec<Finding>) {
     let project_json = cwd.join(".ohmyrust").join("project.json");
     let Ok(raw) = fs::read_to_string(project_json) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Ok(val) = parse_json(&raw) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Some(obj) = val.as_object() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Some(arr) = obj.get("waivers").and_then(JsonValue::as_array) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
 
     let mut waivers = Vec::new();
+    let mut findings = Vec::new();
     for item in arr {
         let Some(wobj) = item.as_object() else {
             continue;
@@ -380,10 +393,21 @@ pub(crate) fn load_waivers(cwd: &Path) -> Vec<Waiver> {
         let Some(rule) = wobj.get("rule").and_then(JsonValue::as_str) else {
             continue;
         };
-        let Some(reason) = wobj.get("reason").and_then(JsonValue::as_str) else {
-            continue;
-        };
-        if reason.trim().is_empty() {
+        let reason = wobj
+            .get("reason")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
+        if is_trivial_reason(reason) {
+            findings.push(Finding::new(
+                "TRIVIAL_WAIVER_REASON",
+                Severity::Error,
+                ".ohmyrust/project.json",
+                1,
+                format!(
+                    "Project waiver for {rule} has a trivial reason \"{reason}\"; explain the invariant or constraint (>= 12 chars)."
+                ),
+                Scope::Production,
+            ));
             continue;
         }
         let file = wobj
@@ -396,7 +420,7 @@ pub(crate) fn load_waivers(cwd: &Path) -> Vec<Waiver> {
             file,
         });
     }
-    waivers
+    (waivers, findings)
 }
 
 pub(crate) fn is_waived(finding: &Finding, waivers: &[Waiver]) -> bool {

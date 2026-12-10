@@ -30,9 +30,15 @@ impl Scope {
         }
     }
 
-    /// True for scopes whose panics and shortcuts never reach end users.
+    /// True for source that is not shipped as application runtime code.
+    /// Build scripts are included here even though their failures can stop a build.
     pub fn is_non_production(self) -> bool {
         !matches!(self, Self::Production)
+    }
+
+    /// True for shipped application code and build scripts, excluding test/demo code.
+    pub fn is_production_code(self) -> bool {
+        matches!(self, Self::Production | Self::BuildScript)
     }
 }
 
