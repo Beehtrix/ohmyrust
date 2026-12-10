@@ -2,6 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::audit::{Finding, Severity};
+use crate::audit_scope::Scope;
 use crate::audit_strip::contains_word;
 use crate::fs_util::run_command_with_timeout;
 
@@ -65,27 +66,102 @@ pub(crate) fn extract_reason_literal(text: &str) -> Option<&str> {
     None
 }
 
-/// Checks if a `#[allow(...)]` or `#![allow(...)]` attribute is overly broad.
-pub(crate) fn check_broad_allow(trimmed: &str, rel_path: &str, line_num: usize) -> Option<Finding> {
-    let is_inner = trimmed.starts_with("#![allow(");
-    let is_outer = trimmed.starts_with("#[allow(");
-    if !(is_inner || is_outer) {
+fn allow_items(attribute: &str) -> Vec<String> {
+    let Some(open) = attribute.find("allow(").map(|idx| idx + "allow(".len()) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let mut item_start = open;
+    let mut depth = 1_i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (rel_idx, ch) in attribute[open..].char_indices() {
+        let idx = open + rel_idx;
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let item = attribute[item_start..idx].trim();
+                    if !item.is_empty() {
+                        items.push(item.to_owned());
+                    }
+                    break;
+                }
+            }
+            ',' if depth == 1 => {
+                let item = attribute[item_start..idx].trim();
+                if !item.is_empty() {
+                    items.push(item.to_owned());
+                }
+                item_start = idx + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
+fn is_broad_lint_group(item: &str) -> bool {
+    const BROAD_GROUPS: &[&str] = &[
+        "warnings",
+        "unused",
+        "rust_2018_idioms",
+        "rust_2018_compatibility",
+        "rust_2021_compatibility",
+        "rust_2024_compatibility",
+        "future_incompatible",
+        "nonstandard_style",
+        "let_underscore",
+        "clippy::all",
+        "clippy::pedantic",
+        "clippy::nursery",
+        "clippy::cargo",
+        "clippy::restriction",
+        "clippy::complexity",
+        "clippy::style",
+        "clippy::perf",
+        "clippy::correctness",
+        "clippy::suspicious",
+        "rustdoc::all",
+    ];
+    let lint = item.split('=').next().unwrap_or_default().trim();
+    BROAD_GROUPS.contains(&lint)
+}
+
+/// Checks if an allow attribute suppresses a lint group rather than named lints.
+pub(crate) fn check_broad_allow(
+    attribute: &str,
+    rel_path: &str,
+    line_num: usize,
+    scope: Scope,
+) -> Option<Finding> {
+    if !(attribute.starts_with("#![allow(") || attribute.starts_with("#[allow("))
+        || !allow_items(attribute)
+            .iter()
+            .any(|item| is_broad_lint_group(item))
+    {
         return None;
     }
-    if is_inner
-        || trimmed.contains("clippy::all")
-        || contains_word(trimmed, "warnings")
-        || trimmed.contains("clippy::pedantic")
-    {
-        return Some(Finding {
-            rule: "BROAD_ALLOW_SUPPRESSION".to_owned(),
-            severity: Severity::Error,
-            file: rel_path.to_owned(),
-            line: line_num,
-            message: "Overly broad lint suppression (#![allow(...)] or allow(clippy::all/warnings)); scope #[expect(..., reason = \"...\")] to a specific lint and item.".to_owned(),
-        });
-    }
-    None
+    Some(Finding::new(
+        "BROAD_ALLOW_SUPPRESSION",
+        Severity::Error,
+        rel_path,
+        line_num,
+        "Overly broad lint-group suppression; prefer a specific lint and item-scoped #[expect(..., reason = \"...\")].",
+        scope,
+    ))
 }
 
 /// Validates that `reason = "..."` in `#[allow]`/`#[expect]` is substantive.
@@ -93,6 +169,7 @@ pub(crate) fn check_trivial_attr_reason(
     trimmed: &str,
     rel_path: &str,
     line_num: usize,
+    scope: Scope,
 ) -> Option<Finding> {
     if !(trimmed.starts_with("#[allow(")
         || trimmed.starts_with("#![allow(")
@@ -103,15 +180,16 @@ pub(crate) fn check_trivial_attr_reason(
     }
     let reason = extract_reason_literal(trimmed)?;
     if is_trivial_reason(reason) {
-        return Some(Finding {
-            rule: "TRIVIAL_WAIVER_REASON".to_owned(),
-            severity: Severity::Error,
-            file: rel_path.to_owned(),
-            line: line_num,
-            message: format!(
+        return Some(Finding::new(
+            "TRIVIAL_WAIVER_REASON",
+            Severity::Error,
+            rel_path,
+            line_num,
+            format!(
                 "Suppression reason \"{reason}\" is trivial; explain the invariant or constraint (>= {MIN_REASON_LEN} chars)."
             ),
-        });
+            scope,
+        ));
     }
     None
 }
@@ -122,6 +200,7 @@ pub(crate) fn inspect_safety_comment(
     unsafe_idx: usize,
     rel_path: &str,
     line_num: usize,
+    scope: Scope,
 ) -> (Option<Finding>, bool) {
     let mut safety_text = String::new();
     let mut has_contract_tag = false;
@@ -159,16 +238,17 @@ pub(crate) fn inspect_safety_comment(
     }
 
     let finding = if safety_text.trim().is_empty() || is_trivial_reason(&safety_text) {
-        Some(Finding {
-            rule: "WEAK_SAFETY_COMMENT".to_owned(),
-            severity: Severity::Warn,
-            file: rel_path.to_owned(),
-            line: line_num,
-            message: format!(
+        Some(Finding::new(
+            "WEAK_SAFETY_COMMENT",
+            Severity::Warn,
+            rel_path,
+            line_num,
+            format!(
                 "// SAFETY: comment \"{}\" is empty or too vague; state the upheld precondition/invariant (PRE:/POST:/INVARIANT:).",
                 safety_text.trim()
             ),
-        })
+            scope,
+        ))
     } else {
         None
     };
@@ -263,5 +343,31 @@ mod tests {
             extract_reason_literal("// ohmyrust:allow PROD_UNWRAP reason=\"static invariant\""),
             Some("static invariant")
         );
+    }
+
+    #[test]
+    fn broad_allow_detection_distinguishes_groups_from_specific_lints() {
+        for specific in [
+            "#![allow(clippy::many_single_char_names)]",
+            "#![allow(dead_code, unused_variables)]",
+            "#[allow(clippy::needless_return)]",
+        ] {
+            assert!(
+                check_broad_allow(specific, "tests/example.rs", 1, Scope::Test).is_none(),
+                "specific lint was classified as a group: {specific}"
+            );
+        }
+        for group in [
+            "#![allow(warnings)]",
+            "#![allow(unused)]",
+            "#![allow(clippy::all)]",
+            "#![allow(clippy::pedantic)]",
+            "#![allow(clippy::nursery)]",
+        ] {
+            assert!(
+                check_broad_allow(group, "tests/example.rs", 1, Scope::Test).is_some(),
+                "broad lint group was missed: {group}"
+            );
+        }
     }
 }

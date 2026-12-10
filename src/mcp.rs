@@ -10,10 +10,13 @@ use crate::deps::analyze_deps;
 use crate::doctor::run_doctor;
 use crate::fix::{FixOptions, PinGitMode, run_fix_with_options};
 use crate::gate::{GateOptions, run_gate};
+use crate::improve::{ImproveMode, ImproveOptions, run_improve};
 use crate::init::{HooksMode, InitOptions, plan_init};
+use crate::investigate::{DEFAULT_CONTEXT, InvestigationOptions, ScopeFilter, run_investigate};
 use crate::json::{JsonValue, parse_json};
 use crate::mcp_install::{McpInstallAction, McpInstallScope, run_mcp_install};
 use crate::port::analyze_port;
+use crate::prescribe::{PrescriptionOptions, run_prescribe};
 use crate::scaffold::{ScaffoldOptions, scaffold_project};
 use crate::timings::{TimingsAction, analyze_timings};
 use crate::waive::add_waiver;
@@ -154,6 +157,70 @@ fn tools_list() -> JsonValue {
                     ("rule", prop_str_array("Filter to specific rule IDs")),
                 ],
                 Vec::new(),
+            ),
+        ),
+        tool_def(
+            "ohmyrust_investigate",
+            "Collect case evidence for audit findings. Read-only unless save is requested.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    ("rule", prop_str("Filter by audit rule ID")),
+                    ("finding", prop_str("Filter by stable case ID")),
+                    ("scope", prop_str("production (default) or all")),
+                    (
+                        "context",
+                        prop_num("Surrounding source lines (integer 0–50, default 2)"),
+                    ),
+                    (
+                        "save",
+                        prop_bool("Write the selected snapshot to .ohmyrust/cases.json"),
+                    ),
+                ],
+                Vec::new(),
+            ),
+        ),
+        tool_def(
+            "ohmyrust_prescribe",
+            "Rank deterministic case prescriptions with optional advisory diagnoses.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    ("case", prop_str("Filter by case ID")),
+                    (
+                        "diagnoses",
+                        prop_str("Path to the diagnosis JSON file (relative to cwd)"),
+                    ),
+                ],
+                Vec::new(),
+            ),
+        ),
+        tool_def(
+            "ohmyrust_improve",
+            "Plan, apply a single allowlisted fix, or verify an approved patch. Apply requires explicit confirm: true.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    (
+                        "case",
+                        prop_str("Stable case ID; apply/verify require a saved snapshot"),
+                    ),
+                    ("mode", prop_str("plan (default), apply, or verify")),
+                    (
+                        "apply",
+                        prop_bool("Apply instead of planning (alternative to mode)"),
+                    ),
+                    (
+                        "verify",
+                        prop_bool("Verify instead of planning (alternative to mode)"),
+                    ),
+                    ("confirm", prop_bool("Explicit human approval for apply")),
+                    (
+                        "gate",
+                        prop_bool("Run built-in gate checks after apply or verify"),
+                    ),
+                ],
+                vec!["case"],
             ),
         ),
         tool_def(
@@ -364,6 +431,76 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
                 changed_only: arg_bool(args, "changed").unwrap_or(false),
             })
             .to_json()
+        }
+        "ohmyrust_investigate" => {
+            let context = match args.get("context") {
+                Some(JsonValue::Integer(v)) => {
+                    usize::try_from(*v).map_err(|_| "context must be an integer from 0 to 50")?
+                }
+                Some(_) => return Err("context must be an integer from 0 to 50".to_owned()),
+                None => DEFAULT_CONTEXT,
+            };
+            let scope = arg_str(args, "scope")
+                .as_deref()
+                .map(ScopeFilter::parse)
+                .transpose()?
+                .unwrap_or_default();
+            run_investigate(&InvestigationOptions {
+                cwd,
+                rule: arg_str(args, "rule"),
+                finding: arg_str(args, "finding"),
+                scope,
+                context,
+                save: arg_bool(args, "save") == Some(true),
+            })?
+            .to_json()
+        }
+        "ohmyrust_prescribe" => {
+            let diagnoses = arg_str(args, "diagnoses").map(|p| cwd.join(p));
+            run_prescribe(&PrescriptionOptions {
+                cwd,
+                case: arg_str(args, "case"),
+                diagnoses,
+            })?
+            .0
+        }
+        "ohmyrust_improve" => {
+            let mut modes = Vec::new();
+            if let Some(value) = args.get("mode") {
+                modes.push(match value.as_str() {
+                    Some("plan") => ImproveMode::Plan,
+                    Some("apply") => ImproveMode::Apply,
+                    Some("verify") => ImproveMode::Verify,
+                    _ => return Err("mode must be plan, apply or verify".to_owned()),
+                });
+            }
+            for (key, mode) in [
+                ("apply", ImproveMode::Apply),
+                ("verify", ImproveMode::Verify),
+            ] {
+                match args.get(key) {
+                    Some(JsonValue::Bool(true)) => modes.push(mode),
+                    None | Some(JsonValue::Bool(false)) => (),
+                    Some(_) => return Err(format!("{key} must be a boolean")),
+                }
+            }
+            if modes.len() > 1 {
+                return Err("Choose only one improve mode".to_owned());
+            }
+            let mode = modes.first().copied().unwrap_or(ImproveMode::Plan);
+            if mode == ImproveMode::Apply && arg_bool(args, "confirm") != Some(true) {
+                return Err(
+                    "improve apply requires explicit human approval: confirm: true".to_owned(),
+                );
+            }
+            let case = arg_str(args, "case").ok_or_else(|| "Missing required 'case'".to_owned())?;
+            run_improve(&ImproveOptions {
+                cwd,
+                case,
+                mode,
+                gate: arg_bool(args, "gate") == Some(true),
+            })?
+            .0
         }
         "ohmyrust_waive" => {
             let rule = arg_str(args, "rule").ok_or_else(|| "Missing required 'rule'".to_owned())?;

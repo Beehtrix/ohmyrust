@@ -180,6 +180,23 @@ fn strip_inline_branch_attr(inside: &str) -> String {
     parts.join(", ")
 }
 
+fn render_pinned_git_line(line: &str, brace_start: usize, brace_end: usize, sha: &str) -> String {
+    let prefix = &line[..=brace_start];
+    let suffix = &line[brace_end + 1..];
+    let cleaned_inner = strip_inline_branch_attr(&line[brace_start + 1..brace_end]);
+    let sep = if cleaned_inner.is_empty() { "" } else { ", " };
+    format!("{prefix} {cleaned_inner}{sep}rev = \"{sha}\" }}{suffix}")
+}
+
+/// Renders the existing git-pin recipe for a validated single inline dependency.
+/// Unlike `fix --pin-git`, the caller supplies the revision from the lockfile.
+pub(crate) fn pin_git_line_at_revision(line: &str, sha: &str) -> Option<String> {
+    let start = line.find('{')?;
+    let end = line.rfind('}').filter(|end| *end > start)?;
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| render_pinned_git_line(line, start, end, sha))
+}
+
 fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
     let cargo_path = cwd.join("Cargo.toml");
     let Ok(content) = fs::read_to_string(&cargo_path) else {
@@ -223,11 +240,7 @@ fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
                 && let Some(brace_end) = line.rfind('}')
                 && brace_end > brace_start
             {
-                let prefix = &line[..=brace_start];
-                let suffix = &line[brace_end + 1..];
-                let cleaned_inner = strip_inline_branch_attr(&line[brace_start + 1..brace_end]);
-                let sep = if cleaned_inner.is_empty() { "" } else { ", " };
-                *line = format!("{prefix} {cleaned_inner}{sep}rev = \"{sha}\" }}{suffix}");
+                *line = render_pinned_git_line(line, brace_start, brace_end, sha);
                 pinned += 1;
             }
         }

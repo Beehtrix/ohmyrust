@@ -62,6 +62,70 @@ impl<'a> ArgCursor<'a> {
     }
 }
 
+/// Parses one named option without swallowing a following flag as its value.
+pub(crate) fn required_value<'a>(
+    cur: &mut ArgCursor<'a>,
+    arg: &'a str,
+    flag: &str,
+) -> Result<Option<&'a str>, String> {
+    let value = if arg == flag {
+        cur.take_optional_positional()
+    } else if let Some(value) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+        Some(value)
+    } else {
+        return Ok(None);
+    };
+    value
+        .filter(|s| !s.is_empty())
+        .map(Some)
+        .ok_or_else(|| format!("{flag} requires a value"))
+}
+
+pub(crate) fn case_command_output(
+    args: &[String],
+    help: &str,
+    run: impl FnOnce(&[String]) -> Result<(crate::json::JsonValue, String, i32), String>,
+) -> i32 {
+    use crate::fs_util::{sanitize_terminal_text, write_stdout_line};
+    use crate::json::JsonValue;
+
+    let json = args.iter().any(|a| a == "--json");
+    let result = if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        Ok((
+            JsonValue::from_pairs(vec![("usage", JsonValue::String(help.to_owned()))]),
+            help.to_owned(),
+            0,
+        ))
+    } else {
+        run(args)
+    };
+    match result {
+        Ok((value, text, code)) => {
+            if json {
+                write_stdout_line(&value.to_pretty_string());
+            } else {
+                write_stdout_line(&sanitize_terminal_text(&text));
+            }
+            code
+        }
+        Err(error) => {
+            if json {
+                write_stdout_line(
+                    &JsonValue::from_pairs(vec![
+                        ("status", JsonValue::String("error".to_owned())),
+                        ("exit_code", JsonValue::Integer(2)),
+                        ("error", JsonValue::String(error)),
+                    ])
+                    .to_pretty_string(),
+                );
+            } else {
+                eprintln!("Error: {}", sanitize_terminal_text(&error));
+            }
+            2
+        }
+    }
+}
+
 pub fn push_csv(target: &mut Vec<String>, csv: &str) {
     for part in csv.split(',') {
         let trimmed = part.trim();

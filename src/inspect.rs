@@ -62,6 +62,30 @@ fn format_human_receipt(val: &JsonValue) -> String {
             sanitize_terminal_text(str_field(assumptions, "unsafe_verification").unwrap_or("-")),
         ));
     }
+    for key in ["cases", "improvements"] {
+        if let Some(items) = val
+            .as_object()
+            .and_then(|o| o.get(key))
+            .and_then(JsonValue::as_array)
+        {
+            lines.push(format!("  {key}: {}", items.len()));
+            if key == "improvements" {
+                for item in items {
+                    lines.push(format!(
+                        "    - {}: {} → {} (gate: {}, tainted: {})",
+                        sanitize_terminal_text(str_field(item, "case_id").unwrap_or("-")),
+                        int_field(item, "before_rule_count")
+                            .map_or_else(|| "-".to_owned(), |n| n.to_string()),
+                        int_field(item, "after_rule_count")
+                            .map_or_else(|| "-".to_owned(), |n| n.to_string()),
+                        sanitize_terminal_text(str_field(item, "gate_status").unwrap_or("-")),
+                        bool_field(item, "tainted")
+                            .map_or_else(|| "-".to_owned(), |b| b.to_string()),
+                    ));
+                }
+            }
+        }
+    }
     lines.join("\n")
 }
 
