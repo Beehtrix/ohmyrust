@@ -16,6 +16,8 @@ pub const REF_FAST_ITERATION: &str =
     include_str!("../skills/ohmyrust/references/fast-iteration.md");
 pub const REF_IDIOMATIC_AND_LINTS: &str =
     include_str!("../skills/ohmyrust/references/idiomatic-and-lints.md");
+pub const REF_INVESTIGATE_PRESCRIBE: &str =
+    include_str!("../skills/ohmyrust/references/investigate-prescribe.md");
 pub const REF_PORTING_TO_RUST: &str =
     include_str!("../skills/ohmyrust/references/porting-to-rust.md");
 pub const REF_PROJECT_TEMPLATES: &str =
@@ -35,6 +37,10 @@ pub const SKILL_BUNDLE: &[(&str, &str)] = &[
     ("references/crate-stack.md", REF_CRATE_STACK),
     ("references/fast-iteration.md", REF_FAST_ITERATION),
     ("references/idiomatic-and-lints.md", REF_IDIOMATIC_AND_LINTS),
+    (
+        "references/investigate-prescribe.md",
+        REF_INVESTIGATE_PRESCRIBE,
+    ),
     ("references/porting-to-rust.md", REF_PORTING_TO_RUST),
     ("references/project-templates.md", REF_PROJECT_TEMPLATES),
 ];
