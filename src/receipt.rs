@@ -502,22 +502,33 @@ pub fn diff_receipts_json(base_raw: &str, head_raw: &str) -> Result<JsonValue, S
             .map_or(0, Vec::len)
     };
 
-    let waived_delta = get_i64(&head, "assumptions", "waived_count")
-        - get_i64(&base, "assumptions", "waived_count");
+    let waived_delta = get_i64(&head, "assumptions", "waived_count").saturating_sub(get_i64(
+        &base,
+        "assumptions",
+        "waived_count",
+    ));
     let allow_delta = get_i64(&head, "assumptions", "allow_attributes_count")
-        - get_i64(&base, "assumptions", "allow_attributes_count");
+        .saturating_sub(get_i64(&base, "assumptions", "allow_attributes_count"));
     let unsafe_delta = get_i64(&head, "assumptions", "unsafe_blocks_count")
-        - get_i64(&base, "assumptions", "unsafe_blocks_count");
-    let ffi_delta = get_i64(&head, "assumptions", "ffi_extern_count")
-        - get_i64(&base, "assumptions", "ffi_extern_count");
-    let asm_delta = get_i64(&head, "assumptions", "inline_asm_count")
-        - get_i64(&base, "assumptions", "inline_asm_count");
+        .saturating_sub(get_i64(&base, "assumptions", "unsafe_blocks_count"));
+    let ffi_delta = get_i64(&head, "assumptions", "ffi_extern_count").saturating_sub(get_i64(
+        &base,
+        "assumptions",
+        "ffi_extern_count",
+    ));
+    let asm_delta = get_i64(&head, "assumptions", "inline_asm_count").saturating_sub(get_i64(
+        &base,
+        "assumptions",
+        "inline_asm_count",
+    ));
 
     let head_failed_count = get_arr_len(&head, "failed_steps");
-    let skipped_delta = i64::try_from(get_arr_len(&head, "skipped_steps")).unwrap_or(0)
-        - i64::try_from(get_arr_len(&base, "skipped_steps")).unwrap_or(0);
-    let degraded_delta = i64::try_from(get_arr_len(&head, "degraded_steps")).unwrap_or(0)
-        - i64::try_from(get_arr_len(&base, "degraded_steps")).unwrap_or(0);
+    let skipped_delta = i64::try_from(get_arr_len(&head, "skipped_steps"))
+        .unwrap_or(0)
+        .saturating_sub(i64::try_from(get_arr_len(&base, "skipped_steps")).unwrap_or(0));
+    let degraded_delta = i64::try_from(get_arr_len(&head, "degraded_steps"))
+        .unwrap_or(0)
+        .saturating_sub(i64::try_from(get_arr_len(&base, "degraded_steps")).unwrap_or(0));
 
     let base_tainted = get_bool(&base, "tainted");
     let head_tainted = get_bool(&head, "tainted");

@@ -59,9 +59,12 @@ fn walk_repo(dir: &Path, langs: &mut BTreeMap<String, LangStats>) {
             continue;
         }
         let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             walk_repo(&path, langs);
         } else if meta.is_file()
@@ -77,11 +80,40 @@ fn walk_repo(dir: &Path, langs: &mut BTreeMap<String, LangStats>) {
     }
 }
 
+fn has_toml_dep(cargo_toml: &str, crate_name: &str) -> bool {
+    cargo_toml.lines().any(|line| {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut search_from = 0;
+        while let Some(pos) = trimmed[search_from..].find(crate_name) {
+            let abs = search_from + pos;
+            let before_ok = abs == 0
+                || !trimmed[..abs]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            let after = abs + crate_name.len();
+            let after_ok = after == trimmed.len()
+                || !trimmed[after..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if before_ok && after_ok {
+                return true;
+            }
+            search_from = abs + crate_name.len();
+        }
+        false
+    })
+}
+
 fn detect_bridges(cwd: &Path) -> Vec<String> {
     let mut bridges = Vec::new();
     let cargo_toml = fs::read_to_string(cwd.join("Cargo.toml")).unwrap_or_default();
     for crate_name in ["pyo3", "napi", "wasm-bindgen", "cxx", "bindgen", "libc"] {
-        if cargo_toml.contains(crate_name) {
+        if has_toml_dep(&cargo_toml, crate_name) {
             bridges.push(crate_name.to_owned());
         }
     }
@@ -268,4 +300,16 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 
     report.exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_toml_dep_respects_boundaries() {
+        let toml = "[dependencies]\nwasm-bindgen = \"0.2\"\n# bindgen = \"0.69\"\n";
+        assert!(has_toml_dep(toml, "wasm-bindgen"));
+        assert!(!has_toml_dep(toml, "bindgen"));
+    }
 }

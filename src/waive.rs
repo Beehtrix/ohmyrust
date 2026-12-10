@@ -3,8 +3,8 @@ use std::path::Path;
 
 use crate::audit::RULES;
 use crate::audit_anti_cheat::is_trivial_reason;
-use crate::cli::{ArgCursor, OutputMode};
-use crate::fs_util::{ensure_gitignore_entry, iso8601_now, resolve_cwd};
+use crate::cli::{ArgCursor, OutputMode, required_value};
+use crate::fs_util::{atomic_write, ensure_gitignore_entry, iso8601_now, resolve_cwd};
 use crate::json::{JsonValue, parse_json};
 
 pub fn add_waiver(
@@ -66,8 +66,11 @@ pub fn add_waiver(
 
     fs::create_dir_all(&meta_dir)
         .map_err(|e| format!("Failed to create {}: {e}", meta_dir.display()))?;
-    fs::write(&meta_path, format!("{}\n", root.to_pretty_string()))
-        .map_err(|e| format!("Failed to write {}: {e}", meta_path.display()))?;
+    atomic_write(
+        &meta_path,
+        format!("{}\n", root.to_pretty_string()).as_bytes(),
+    )
+    .map_err(|e| format!("Failed to write {}: {e}", meta_path.display()))?;
     ensure_gitignore_entry(cwd, ".ohmyrust/")
         .map_err(|e| format!("Failed to update .gitignore: {e}"))?;
 
@@ -90,18 +93,71 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut file: Option<String> = None;
 
     let mut cur = ArgCursor::new(args);
+    let mut cli_err: Option<String> = None;
     while let Some(arg) = cur.next_arg() {
-        if arg == "--json" {
+        if arg == "-h" || arg == "--help" {
+            println!(
+                "Usage: ohmyrust waive <RULE_ID> --reason \"...\" [--file <relpath>] [--cwd <dir>] [--json]"
+            );
+            return 0;
+        } else if arg == "--json" {
             mode = OutputMode::Json;
-        } else if let Some(val) = cur.match_value(arg, "--cwd") {
-            cwd = resolve_cwd(Some(Path::new(val)));
-        } else if let Some(val) = cur.match_value(arg, "--reason") {
-            reason = Some(val.to_owned());
-        } else if let Some(val) = cur.match_value(arg, "--file") {
-            file = Some(val.to_owned());
-        } else if !arg.starts_with('-') && rule.is_none() {
-            rule = Some(arg.to_owned());
+        } else {
+            match required_value(&mut cur, arg, "--cwd") {
+                Ok(Some(val)) => {
+                    cwd = resolve_cwd(Some(Path::new(val)));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--reason") {
+                Ok(Some(val)) => {
+                    reason = Some(val.to_owned());
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--file") {
+                Ok(Some(val)) => {
+                    file = Some(val.to_owned());
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            if !arg.starts_with('-') && rule.is_none() {
+                rule = Some(arg.to_owned());
+            } else {
+                cli_err = Some(format!("Unexpected argument '{arg}'"));
+                break;
+            }
         }
+    }
+
+    if let Some(msg) = cli_err {
+        match mode {
+            OutputMode::Json => {
+                let err = JsonValue::from_pairs(vec![
+                    ("status", JsonValue::String("error".to_owned())),
+                    ("exit_code", JsonValue::Integer(2)),
+                    ("error", JsonValue::String(msg)),
+                ]);
+                println!("{}", err.to_pretty_string());
+            }
+            OutputMode::Human => eprintln!("Error: {msg}"),
+        }
+        return 2;
     }
 
     let Some(rule_id) = rule else {

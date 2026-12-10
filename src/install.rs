@@ -187,13 +187,8 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         println!("{prefix}Installed ohmyrust skill -> {}", dest.display());
         if with_mcp {
-            return run_mcp_install(
-                project_dir,
-                target_name.as_deref(),
-                mcp_scope,
-                mcp_action,
-                apply,
-            );
+            let mcp_target = target_name.as_deref().filter(|t| *t != "agents");
+            return run_mcp_install(project_dir, mcp_target, mcp_scope, mcp_action, apply);
         }
         return 0;
     }
@@ -214,7 +209,8 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             println!("{prefix}Removed ({name}) -> {}", dest.display());
             if with_mcp {
-                return run_mcp_install(None, Some(name), mcp_scope, mcp_action, apply);
+                let mcp_target = (name != "agents").then_some(name.as_str());
+                return run_mcp_install(None, mcp_target, mcp_scope, mcp_action, apply);
             }
             return 0;
         }

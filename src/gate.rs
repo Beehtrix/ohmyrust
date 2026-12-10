@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audit::{AuditOptions, Severity, run_audit};
-use crate::cli::{ArgCursor, OutputMode, StrictMode, push_csv};
+use crate::cli::{ArgCursor, OutputMode, StrictMode, push_csv, required_value};
 use crate::fs_util::{
     probe_command, resolve_cwd, run_command_with_timeout, sanitize_terminal_text, tail_chars,
     write_stdout_line,
@@ -297,16 +297,22 @@ fn run_gate_inner(opts: &GateOptions, overrides: &GateOverrides, cwd: PathBuf) -
             let refs: Vec<&str> = custom_test.iter().map(String::as_str).collect();
             gates.push(run_check("test", "cargo", &refs, &cwd, opts.timeout_secs));
         } else if probe_command("cargo", &["nextest", "--version"]).is_some() {
-            let nextest_step = run_check(
-                "nextest",
-                "cargo",
-                &["nextest", "run", "--no-tests=warn"],
-                &cwd,
-                opts.timeout_secs,
-            );
-            let nextest_failed = nextest_step.status == GateStatus::Fail;
-            gates.push(nextest_step);
-            if has_lib_or_workspace && !(opts.fail_fast && nextest_failed) {
+            let nextest_failed = if !is_skipped("nextest") {
+                let nextest_step = run_check(
+                    "nextest",
+                    "cargo",
+                    &["nextest", "run", "--no-tests=warn"],
+                    &cwd,
+                    opts.timeout_secs,
+                );
+                let failed = nextest_step.status == GateStatus::Fail;
+                gates.push(nextest_step);
+                failed
+            } else {
+                false
+            };
+            if !is_skipped("doctest") && has_lib_or_workspace && !(opts.fail_fast && nextest_failed)
+            {
                 gates.push(run_check(
                     "doctest",
                     "cargo",
@@ -573,8 +579,14 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut receipt_path: Option<PathBuf> = None;
 
     let mut cur = ArgCursor::new(args);
+    let mut cli_err: Option<String> = None;
     while let Some(arg) = cur.next_arg() {
-        if arg == "--json" {
+        if arg == "-h" || arg == "--help" {
+            println!(
+                "Usage: ohmyrust gate [--cwd <dir>] [--strict] [--timeout <secs>] [--skip <steps>] [--fail-fast] [--verify-unsafe] [--receipt [path]] [--json]"
+            );
+            return 0;
+        } else if arg == "--json" {
             mode = OutputMode::Json;
         } else if arg == "--strict" {
             strict = StrictMode::Strict;
@@ -588,17 +600,70 @@ pub fn run_cli(args: &[String]) -> i32 {
                 .unwrap_or(".ohmyrust/receipt.json");
             receipt_path = Some(PathBuf::from(val));
         } else if let Some(val) = arg.strip_prefix("--receipt=") {
+            if val.is_empty() {
+                cli_err = Some("--receipt requires a non-empty path".to_owned());
+                break;
+            }
             receipt_path = Some(PathBuf::from(val));
-        } else if let Some(val) = cur.match_value(arg, "--cwd") {
-            cwd = resolve_cwd(Some(Path::new(val)));
-        } else if let Some(val) = cur.match_value(arg, "--timeout")
-            && let Ok(sec) = val.parse::<u64>()
-            && sec > 0
-        {
-            timeout_secs = sec;
-        } else if let Some(val) = cur.match_value(arg, "--skip") {
-            push_csv(&mut skip, val);
+        } else {
+            match required_value(&mut cur, arg, "--cwd") {
+                Ok(Some(val)) => {
+                    cwd = resolve_cwd(Some(Path::new(val)));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--timeout") {
+                Ok(Some(val)) => {
+                    let Ok(sec) = val.parse::<u64>() else {
+                        cli_err = Some(format!("Invalid --timeout '{val}'"));
+                        break;
+                    };
+                    if sec == 0 {
+                        cli_err = Some("--timeout must be greater than 0".to_owned());
+                        break;
+                    }
+                    timeout_secs = sec;
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--skip") {
+                Ok(Some(val)) => {
+                    push_csv(&mut skip, val);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            cli_err = Some(format!("Unknown argument '{arg}'"));
+            break;
         }
+    }
+
+    if let Some(err) = cli_err {
+        if mode == OutputMode::Json {
+            let val = JsonValue::from_pairs(vec![
+                ("status", JsonValue::String("error".to_owned())),
+                ("exit_code", JsonValue::Integer(2)),
+                ("error", JsonValue::String(err)),
+            ]);
+            println!("{}", val.to_pretty_string());
+        } else {
+            eprintln!("Error: {err}");
+        }
+        return 2;
     }
 
     let report = run_gate(&GateOptions {

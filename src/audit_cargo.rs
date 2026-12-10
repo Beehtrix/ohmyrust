@@ -25,10 +25,11 @@ pub(crate) fn has_unbounded_channel(code: &str) -> bool {
         let rest = if let Some(after_turbo) = after.strip_prefix("::<") {
             let mut depth = 1_usize;
             let mut end = after_turbo.len();
+            let mut prev_char = '\0';
             for (idx, ch) in after_turbo.char_indices() {
                 match ch {
                     '<' => depth += 1,
-                    '>' => {
+                    '>' if prev_char != '-' => {
                         depth -= 1;
                         if depth == 0 {
                             end = idx + 1;
@@ -37,6 +38,7 @@ pub(crate) fn has_unbounded_channel(code: &str) -> bool {
                     }
                     _ => {}
                 }
+                prev_char = ch;
             }
             after_turbo[end..].trim_start()
         } else {
@@ -198,7 +200,9 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
 
         let raw_lines: Vec<&str> = content.lines().collect();
         let mut idx = 0;
+        let mut in_dep_section = false;
         let mut in_dep_subtable = false;
+        let mut subtable_crate: Option<String> = None;
         let mut subtable_start_line = 0_usize;
         let mut subtable_has_git = false;
         let mut subtable_has_pin = false;
@@ -234,9 +238,31 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     &mut subtable_has_pin,
                     subtable_start_line,
                 );
-                in_dep_subtable = trimmed.starts_with("[dependencies.")
-                    || trimmed.starts_with("[dev-dependencies.")
-                    || trimmed.starts_with("[build-dependencies.");
+                in_dep_section = trimmed == "[dependencies]"
+                    || trimmed == "[dev-dependencies]"
+                    || trimmed == "[build-dependencies]"
+                    || trimmed == "[workspace.dependencies]"
+                    || (trimmed.starts_with("[target.")
+                        && (trimmed.ends_with(".dependencies]")
+                            || trimmed.ends_with(".dev-dependencies]")
+                            || trimmed.ends_with(".build-dependencies]")));
+                let inner_hdr = &trimmed[1..trimmed.len() - 1];
+                subtable_crate = if inner_hdr.starts_with("dependencies.")
+                    || inner_hdr.starts_with("dev-dependencies.")
+                    || inner_hdr.starts_with("build-dependencies.")
+                    || inner_hdr.starts_with("workspace.dependencies.")
+                {
+                    inner_hdr
+                        .rsplit('.')
+                        .next()
+                        .map(|s| s.trim_matches(&['"', '\''][..]).to_owned())
+                } else {
+                    None
+                };
+                in_dep_subtable = subtable_crate.is_some();
+                if in_dep_subtable {
+                    in_dep_section = true;
+                }
                 subtable_start_line = idx + 1;
                 idx += 1;
                 continue;
@@ -246,7 +272,11 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
             let mut brace_depth = trimmed
                 .matches('{')
                 .count()
-                .saturating_sub(trimmed.matches('}').count());
+                .saturating_sub(trimmed.matches('}').count())
+                + trimmed
+                    .matches('[')
+                    .count()
+                    .saturating_sub(trimmed.matches(']').count());
             while brace_depth > 0 && idx + 1 < raw_lines.len() {
                 idx += 1;
                 let next_trimmed = strip_toml_inline_comment(raw_lines[idx]).trim();
@@ -255,7 +285,9 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     block.push_str(next_trimmed);
                     brace_depth = brace_depth
                         .saturating_add(next_trimmed.matches('{').count())
-                        .saturating_sub(next_trimmed.matches('}').count());
+                        .saturating_sub(next_trimmed.matches('}').count())
+                        .saturating_add(next_trimmed.matches('[').count())
+                        .saturating_sub(next_trimmed.matches(']').count());
                 }
             }
 
@@ -268,7 +300,8 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                 {
                     subtable_has_pin = true;
                 }
-            } else if block.contains("git")
+            } else if in_dep_section
+                && block.contains("git")
                 && block.contains('=')
                 && contains_word(&block, "git")
                 && !contains_word(&block, "rev")
@@ -283,8 +316,11 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     message: "Git dependency without rev= or tag= (e.g. anomalyco/rune should pin a dev rev).".to_owned(),
                 });
             }
-            if has_lib
-                && contains_word(&block, "tokio")
+            let is_tokio_dep =
+                contains_word(&block, "tokio") || subtable_crate.as_deref() == Some("tokio");
+            if in_dep_section
+                && has_lib
+                && is_tokio_dep
                 && block.contains("features")
                 && (block.contains("\"full\"") || block.contains("'full'"))
             {
@@ -297,7 +333,10 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                     message: "Library crate enables tokio features=[\"full\"]; enable only needed features.".to_owned(),
                 });
             }
-            if (block.contains("\"*\"") || block.contains("'*'")) && block.contains('=') {
+            if in_dep_section
+                && (block.contains("\"*\"") || block.contains("'*'"))
+                && block.contains('=')
+            {
                 findings.push(Finding {
                     rule: "WILDCARD_DEP_VERSION".to_owned(),
                     severity: Severity::Warn,
@@ -309,7 +348,10 @@ pub(crate) fn audit_cargo_tomls(cwd: &Path, exclude: &[String]) -> Vec<Finding> 
                             .to_owned(),
                 });
             }
-            if contains_word(&block, "openssl") || block.contains("openssl-sys") {
+            let is_openssl_dep = contains_word(&block, "openssl")
+                || block.contains("openssl-sys")
+                || matches!(subtable_crate.as_deref(), Some("openssl" | "openssl-sys"));
+            if in_dep_section && is_openssl_dep {
                 findings.push(Finding {
                     rule: "OPENSSL_SYS_DEP".to_owned(),
                     severity: Severity::Warn,
@@ -374,8 +416,23 @@ pub(crate) fn load_waivers_with_findings(cwd: &Path) -> (Vec<Waiver>, Vec<Findin
     let Ok(raw) = fs::read_to_string(project_json) else {
         return (Vec::new(), Vec::new());
     };
-    let Ok(val) = parse_json(&raw) else {
-        return (Vec::new(), Vec::new());
+    let val = match parse_json(&raw) {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                Vec::new(),
+                vec![Finding {
+                    rule: "TRIVIAL_WAIVER_REASON".to_owned(),
+                    severity: Severity::Error,
+                    file: ".ohmyrust/project.json".to_owned(),
+                    line: 1,
+                    scope: Scope::Production,
+                    message: format!(
+                        "Malformed .ohmyrust/project.json ({err}); waivers could not be verified."
+                    ),
+                }],
+            );
+        }
     };
     let Some(obj) = val.as_object() else {
         return (Vec::new(), Vec::new());

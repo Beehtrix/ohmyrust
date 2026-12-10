@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::audit::{AuditOptions, AuditReport, RULES, Severity, run_audit};
-use crate::cli::{ArgCursor, StrictMode, push_csv};
+use crate::cli::{ArgCursor, StrictMode, push_csv, required_value};
 use crate::fs_util::{resolve_cwd, sanitize_terminal_text, write_stdout_line};
 use crate::json::JsonValue;
 
@@ -188,8 +188,14 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut changed_only = false;
 
     let mut cur = ArgCursor::new(args);
+    let mut cli_err: Option<String> = None;
     while let Some(arg) = cur.next_arg() {
-        if arg == "--json" {
+        if arg == "-h" || arg == "--help" {
+            println!(
+                "Usage: ohmyrust audit [--cwd <dir>] [--strict] [--changed] [--list-rules] [--format human|json|github|sarif] [--min-score <0-100>] [--exclude <csv>] [--rule <csv>]"
+            );
+            return 0;
+        } else if arg == "--json" {
             format = AuditFormat::Json;
         } else if arg == "--strict" {
             strict = StrictMode::Strict;
@@ -197,24 +203,94 @@ pub fn run_cli(args: &[String]) -> i32 {
             changed_only = true;
         } else if arg == "--list-rules" {
             list_rules = true;
-        } else if let Some(val) = cur.match_value(arg, "--format") {
-            format = match val {
-                "json" => AuditFormat::Json,
-                "github" => AuditFormat::Github,
-                "sarif" => AuditFormat::Sarif,
-                _ => AuditFormat::Human,
-            };
-        } else if let Some(val) = cur.match_value(arg, "--min-score")
-            && let Ok(s) = val.parse::<u32>()
-        {
-            min_score = Some(s.min(100));
-        } else if let Some(val) = cur.match_value(arg, "--cwd") {
-            cwd = resolve_cwd(Some(Path::new(val)));
-        } else if let Some(val) = cur.match_value(arg, "--exclude") {
-            push_csv(&mut exclude, val);
-        } else if let Some(val) = cur.match_value(arg, "--rule") {
-            push_csv(&mut rules_filter, val);
+        } else {
+            match required_value(&mut cur, arg, "--format") {
+                Ok(Some(val)) => {
+                    format = match val {
+                        "human" => AuditFormat::Human,
+                        "json" => AuditFormat::Json,
+                        "github" => AuditFormat::Github,
+                        "sarif" => AuditFormat::Sarif,
+                        _ => {
+                            cli_err = Some(format!(
+                                "Invalid --format '{val}'. Valid: human, json, github, sarif"
+                            ));
+                            break;
+                        }
+                    };
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--min-score") {
+                Ok(Some(val)) => {
+                    let Ok(s) = val.parse::<u32>() else {
+                        cli_err = Some(format!("Invalid --min-score '{val}'"));
+                        break;
+                    };
+                    min_score = Some(s.min(100));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--cwd") {
+                Ok(Some(val)) => {
+                    cwd = resolve_cwd(Some(Path::new(val)));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--exclude") {
+                Ok(Some(val)) => {
+                    push_csv(&mut exclude, val);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--rule") {
+                Ok(Some(val)) => {
+                    push_csv(&mut rules_filter, val);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            cli_err = Some(format!("Unknown argument '{arg}'"));
+            break;
         }
+    }
+
+    if let Some(err) = cli_err {
+        if format == AuditFormat::Json {
+            let val = JsonValue::from_pairs(vec![
+                ("status", JsonValue::String("error".to_owned())),
+                ("exit_code", JsonValue::Integer(2)),
+                ("error", JsonValue::String(err)),
+            ]);
+            write_stdout_line(&val.to_pretty_string());
+        } else {
+            eprintln!("Error: {err}");
+        }
+        return 2;
     }
 
     if list_rules {
@@ -274,6 +350,18 @@ pub fn run_cli(args: &[String]) -> i32 {
             write_stdout_line(&to_sarif(&report).to_pretty_string());
         }
         AuditFormat::Github => {
+            let esc_prop = |s: &str| {
+                s.replace('%', "%25")
+                    .replace('\r', "%0D")
+                    .replace('\n', "%0A")
+                    .replace(':', "%3A")
+                    .replace(',', "%2C")
+            };
+            let esc_msg = |s: &str| {
+                s.replace('%', "%25")
+                    .replace('\r', "%0D")
+                    .replace('\n', "%0A")
+            };
             for f in &report.findings {
                 let level = match f.severity {
                     Severity::Error => "error",
@@ -281,11 +369,11 @@ pub fn run_cli(args: &[String]) -> i32 {
                 };
                 if !write_stdout_line(&format!(
                     "::{level} file={},line={}::[{}][scope={}] {}",
-                    f.file,
+                    esc_prop(&f.file),
                     f.line,
-                    f.rule,
+                    esc_msg(&f.rule),
                     f.scope.as_str(),
-                    f.message
+                    esc_msg(&f.message)
                 )) {
                     break;
                 }

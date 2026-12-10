@@ -456,7 +456,9 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
             .to_json()
         }
         "ohmyrust_prescribe" => {
-            let diagnoses = arg_str(args, "diagnoses").map(|p| cwd.join(p));
+            let diagnoses = arg_str(args, "diagnoses")
+                .map(|p| crate::investigate::owned_path(&cwd, &p))
+                .transpose()?;
             run_prescribe(&PrescriptionOptions {
                 cwd,
                 case: arg_str(args, "case"),
@@ -581,17 +583,14 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
             .to_json()
         }
         "ohmyrust_inspect" => {
-            if let (Some(base), Some(head)) = (arg_str(args, "base"), arg_str(args, "head")) {
-                let base_path = if std::path::Path::new(&base).is_absolute() {
-                    std::path::PathBuf::from(&base)
-                } else {
-                    cwd.join(&base)
+            let base = arg_str(args, "base");
+            let head = arg_str(args, "head");
+            if base.is_some() || head.is_some() {
+                let (Some(base), Some(head)) = (base, head) else {
+                    return Err("Both 'base' and 'head' are required for diff mode".to_owned());
                 };
-                let head_path = if std::path::Path::new(&head).is_absolute() {
-                    std::path::PathBuf::from(&head)
-                } else {
-                    cwd.join(&head)
-                };
+                let base_path = crate::investigate::owned_path(&cwd, &base)?;
+                let head_path = crate::investigate::owned_path(&cwd, &head)?;
                 let base_raw = std::fs::read_to_string(&base_path)
                     .map_err(|e| format!("Failed to read {}: {e}", base_path.display()))?;
                 let head_raw = std::fs::read_to_string(&head_path)
@@ -600,15 +599,21 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
             } else {
                 let rel =
                     arg_str(args, "receipt").unwrap_or_else(|| ".ohmyrust/receipt.json".to_owned());
-                let path = if std::path::Path::new(&rel).is_absolute() {
-                    std::path::PathBuf::from(&rel)
-                } else {
-                    cwd.join(&rel)
-                };
+                let path = crate::investigate::owned_path(&cwd, &rel)?;
                 let raw = std::fs::read_to_string(&path)
                     .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-                crate::json::parse_json(&raw)
-                    .map_err(|e| format!("Invalid receipt JSON in {}: {e}", path.display()))?
+                let val = crate::json::parse_json(&raw)
+                    .map_err(|e| format!("Invalid receipt JSON in {}: {e}", path.display()))?;
+                let valid_schema = val
+                    .as_object()
+                    .is_some_and(|o| o.contains_key("tainted") && o.contains_key("assumptions"));
+                if !valid_schema {
+                    return Err(format!(
+                        "Invalid receipt schema in {}: missing 'tainted' or 'assumptions'",
+                        path.display()
+                    ));
+                }
+                val
             }
         }
         other => return Err(format!("Unknown tool: {other}")),
@@ -745,11 +750,23 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             } else if let Some(val) = arg.strip_prefix("--project=") {
                 project_dir = Some(Some(PathBuf::from(val)));
-            } else if arg == "--target" && idx + 1 < args.len() {
-                target_name = Some(args[idx + 1].clone());
-                idx += 1;
+            } else if arg == "--target" {
+                if idx + 1 < args.len() && !args[idx + 1].starts_with('-') {
+                    target_name = Some(args[idx + 1].clone());
+                    idx += 1;
+                } else {
+                    eprintln!("Error: --target requires a value");
+                    return 2;
+                }
             } else if let Some(val) = arg.strip_prefix("--target=") {
+                if val.is_empty() {
+                    eprintln!("Error: --target requires a value");
+                    return 2;
+                }
                 target_name = Some(val.to_owned());
+            } else {
+                eprintln!("Error: unknown flag '{arg}'");
+                return 2;
             }
             idx += 1;
         }

@@ -310,6 +310,17 @@ pub fn scaffold_project(opts: &ScaffoldOptions) -> ScaffoldReport {
     }
 
     let target_dir = resolve_cwd(Some(&opts.dir)).join(name);
+    if target_dir.is_file() {
+        return error_report(
+            &opts.kind,
+            Some(name),
+            format!(
+                "Target path already exists as a file: {}",
+                target_dir.display()
+            ),
+            opts.apply,
+        );
+    }
     if target_dir.exists()
         && let Ok(mut entries) = fs::read_dir(&target_dir)
         && entries.next().is_some()
@@ -447,6 +458,20 @@ pub fn run_cli(args: &[String]) -> i32 {
         .cloned()
         .unwrap_or_else(|| "cli".to_owned());
     let name = positional.get(1).cloned();
+
+    if let Err(err) = crate::init::validate_init_flags(linker.as_deref(), ci.as_deref()) {
+        if mode == OutputMode::Json {
+            let val = JsonValue::from_pairs(vec![
+                ("status", JsonValue::String("error".to_owned())),
+                ("exit_code", JsonValue::Integer(2)),
+                ("error", JsonValue::String(err)),
+            ]);
+            println!("{}", val.to_pretty_string());
+        } else {
+            eprintln!("Error: {err}");
+        }
+        return 2;
+    }
 
     let report = scaffold_project(&ScaffoldOptions {
         kind,

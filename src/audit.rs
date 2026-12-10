@@ -204,14 +204,8 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> (Vec<Finding>, usize) {
     let path_scope = classify_path(rel_path);
     let file_is_test = path_scope == Scope::Test;
     let is_lib_rs = rel_path == "src/lib.rs" || rel_path.ends_with("/src/lib.rs");
-    let has_async_fn = path_scope.is_production_code()
-        && stripped.iter().any(|l| {
-            let t = l.trim();
-            !t.starts_with("#[tokio::test")
-                && !t.starts_with("#[async_std::test")
-                && contains_word(l, "async")
-                && contains_word(l, "fn")
-        });
+    let mut has_prod_async_fn = false;
+    let mut blocking_candidates: Vec<(usize, Scope)> = Vec::new();
 
     let mut cfg_test_pending = false;
     let mut cfg_test_active = false;
@@ -300,6 +294,7 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> (Vec<Finding>, usize) {
             && contains_word(code, "fn")
         {
             async_fn_pending = true;
+            has_prod_async_fn = true;
         }
         let in_async_fn = async_fn_active || async_fn_pending;
         if async_fn_pending || async_fn_active {
@@ -349,17 +344,15 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> (Vec<Finding>, usize) {
             while !has_safety && back > 0 {
                 back -= 1;
                 let prev = lines[back].trim();
-                if prev.contains("SAFETY:") {
+                let is_comment_line = prev.starts_with("//")
+                    || prev.starts_with("/*")
+                    || prev.starts_with('*')
+                    || prev.ends_with("*/");
+                if is_comment_line && prev.contains("SAFETY:") {
                     has_safety = true;
                     break;
                 }
-                if !(prev.is_empty()
-                    || prev.starts_with("//")
-                    || prev.starts_with("/*")
-                    || prev.starts_with('*')
-                    || prev.ends_with("*/")
-                    || prev.starts_with("#["))
-                {
+                if !(prev.is_empty() || is_comment_line || prev.starts_with("#[")) {
                     break;
                 }
             }
@@ -469,17 +462,9 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> (Vec<Finding>, usize) {
         }
 
         if finding_scope.is_production_code()
-            && (in_async_fn || has_async_fn)
             && (code.contains("std::thread::sleep") || code.contains("std::fs::"))
         {
-            findings.push(Finding {
-                rule: "BLOCKING_IN_ASYNC_FILE".to_owned(),
-                severity: Severity::Warn,
-                file: rel_path.to_owned(),
-                line: line_num,
-                scope: finding_scope,
-                message: "Blocking std::fs/std::thread::sleep in file containing async fn; use tokio::fs or spawn_blocking.".to_owned(),
-            });
+            blocking_candidates.push((line_num, finding_scope));
         }
 
         if finding_scope.is_production_code()
@@ -548,6 +533,19 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> (Vec<Finding>, usize) {
                 line: line_num,
                 scope: finding_scope,
                 message: "Unbounded channel risks unbounded memory growth; prefer bounded channel with backpressure.".to_owned(),
+            });
+        }
+    }
+
+    if has_prod_async_fn {
+        for (line_num, finding_scope) in blocking_candidates {
+            findings.push(Finding {
+                rule: "BLOCKING_IN_ASYNC_FILE".to_owned(),
+                severity: Severity::Warn,
+                file: rel_path.to_owned(),
+                line: line_num,
+                scope: finding_scope,
+                message: "Blocking std::fs/std::thread::sleep in file containing async fn; use tokio::fs or spawn_blocking.".to_owned(),
             });
         }
     }

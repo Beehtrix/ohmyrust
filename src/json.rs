@@ -67,7 +67,7 @@ impl JsonValue {
     }
 }
 
-/// Ordered JSON object builder that preserves insertion order when serializing.
+/// JSON object builder that serializes keys in sorted (`BTreeMap`) order.
 #[derive(Debug, Clone, Default)]
 pub struct JsonObject {
     entries: Vec<(String, JsonValue)>,
@@ -407,6 +407,9 @@ impl<'a> Parser<'a> {
         }
         let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
             .map_err(|_| self.err("invalid utf8 in unicode escape"))?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(self.err("invalid hex in unicode escape"));
+        }
         let code =
             u32::from_str_radix(hex, 16).map_err(|_| self.err("invalid hex in unicode escape"))?;
         self.pos += 4;
@@ -557,5 +560,16 @@ mod tests {
         let val = JsonValue::Number(9_223_372_036_854_775_808.0);
         let serialized = val.to_compact_string();
         assert_ne!(serialized, "9223372036854775807");
+    }
+
+    #[test]
+    fn unicode_escape_rejects_plus_sign() {
+        assert!(parse_json(r#""\u+041""#).is_err());
+        assert_eq!(
+            parse_json(r#""\u0041""#)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned)),
+            Some("A".to_owned())
+        );
     }
 }

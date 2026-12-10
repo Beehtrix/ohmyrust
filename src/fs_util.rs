@@ -2,6 +2,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -31,8 +32,10 @@ pub fn normalize_path(path: &Path) -> PathBuf {
                 Some(Component::Normal(_)) => {
                     let _ = out.pop();
                 }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                None | Some(Component::ParentDir | Component::CurDir) => out.push(comp),
+                Some(Component::RootDir) => {}
+                Some(Component::Prefix(_))
+                | None
+                | Some(Component::ParentDir | Component::CurDir) => out.push(comp),
             },
             other => out.push(other),
         }
@@ -65,10 +68,15 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
     };
     fs::create_dir_all(parent)?;
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{nanos}", std::process::id()));
+    let tmp_path = parent.join(format!(
+        ".{file_name}.tmp.{}.{nanos}.{seq}",
+        std::process::id()
+    ));
     fs::write(&tmp_path, content)?;
     if let Err(err) = fs::rename(&tmp_path, path) {
         drop(fs::remove_file(&tmp_path));
@@ -193,7 +201,15 @@ pub fn run_command_with_timeout(
 
     let mut timed_out = false;
     let status = loop {
-        match child.try_wait()? {
+        let wait_res = match child.try_wait() {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        };
+        match wait_res {
             Some(st) => break Some(st),
             None => {
                 if start.elapsed() >= timeout {

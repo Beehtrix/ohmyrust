@@ -63,7 +63,7 @@ pub fn parse_timing_html(html: &str) -> Vec<CrateTiming> {
         return Vec::new();
     };
     let slice = &rest[arr_start..];
-    let end = slice.find("];").map_or(slice.len(), |idx| idx + 1);
+    let end = find_json_array_end(slice).unwrap_or(slice.len());
     let array_src = &slice[..end];
 
     let mut totals: BTreeMap<String, f64> = BTreeMap::new();
@@ -115,13 +115,52 @@ pub fn parse_timing_html(html: &str) -> Vec<CrateTiming> {
     results
 }
 
+fn find_json_array_end(slice: &str) -> Option<usize> {
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, ch) in slice.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(idx + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn extract_json_str_field(chunk: &str, key: &str) -> Option<String> {
     let pos = chunk.find(key)?;
     let after = chunk[pos + key.len()..].trim_start();
     let after_colon = after.strip_prefix(':')?.trim_start();
     let after_quote = after_colon.strip_prefix('"')?;
-    let end = after_quote.find('"')?;
-    Some(after_quote[..end].to_owned())
+    let mut escaped = false;
+    for (idx, ch) in after_quote.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(after_quote[..idx].to_owned());
+        }
+    }
+    None
 }
 
 fn extract_json_num_field(chunk: &str, key: &str) -> Option<f64> {
@@ -130,7 +169,7 @@ fn extract_json_num_field(chunk: &str, key: &str) -> Option<f64> {
     let after_colon = after.strip_prefix(':')?.trim_start();
     let num_str: String = after_colon
         .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
         .collect();
     num_str.parse::<f64>().ok()
 }
@@ -305,4 +344,23 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 
     report.exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_timing_html_handles_brackets_in_strings_and_scientific_notation() {
+        let html = r#"<script>const UNIT_DATA = [{"name": "a];b", "duration": 1.5e-1}, {"name": "c", "duration": 2.0}];</script>"#;
+        let parsed = parse_timing_html(html);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "c");
+        assert_eq!(parsed[1].name, "a];b");
+        assert!((parsed[1].duration_secs - 0.15).abs() < 0.001);
+        assert_eq!(
+            extract_json_num_field(r#""duration": 1.5e-2"#, "\"duration\""),
+            Some(0.015)
+        );
+    }
 }

@@ -77,6 +77,21 @@ fn has_section_prefix(toml: &str, prefix: &str) -> bool {
         .any(|line| line.trim_start().starts_with(prefix))
 }
 
+pub(crate) fn validate_init_flags(linker: Option<&str>, ci: Option<&str>) -> Result<(), String> {
+    if let Some(linker) = linker
+        && linker != "mold"
+        && linker != "lld"
+    {
+        return Err(format!("Invalid --linker '{linker}'. Valid: mold, lld"));
+    }
+    if let Some(ci) = ci
+        && ci != "github"
+    {
+        return Err(format!("Invalid --ci '{ci}'. Valid: github"));
+    }
+    Ok(())
+}
+
 pub fn plan_init(opts: &InitOptions) -> InitReport {
     let cwd = resolve_cwd(Some(&opts.cwd));
     let cargo_toml_path = cwd.join("Cargo.toml");

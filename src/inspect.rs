@@ -91,22 +91,38 @@ fn format_human_receipt(val: &JsonValue) -> String {
 
 pub fn run_cli(args: &[String]) -> i32 {
     let mut mode = OutputMode::Human;
-    let mut diff_paths: Vec<PathBuf> = Vec::new();
-    let mut receipt_path: Option<PathBuf> = None;
+    let mut positionals: Vec<PathBuf> = Vec::new();
     let mut diff_mode = false;
 
     let mut cur = ArgCursor::new(args);
     while let Some(arg) = cur.next_arg() {
-        if arg == "--json" {
+        if arg == "-h" || arg == "--help" {
+            println!(
+                "Usage: ohmyrust inspect [receipt.json] [--diff <base.json> <head.json>] [--json]"
+            );
+            return 0;
+        } else if arg == "--json" {
             mode = OutputMode::Json;
         } else if arg == "--diff" {
             diff_mode = true;
-        } else if diff_mode && diff_paths.len() < 2 && !arg.starts_with('-') {
-            diff_paths.push(PathBuf::from(arg));
-        } else if receipt_path.is_none() && !arg.starts_with('-') {
-            receipt_path = Some(PathBuf::from(arg));
+        } else if arg.starts_with('-') {
+            eprintln!("Error: unknown flag '{arg}'");
+            return 2;
+        } else {
+            positionals.push(PathBuf::from(arg));
         }
     }
+
+    let diff_paths = if diff_mode {
+        positionals.clone()
+    } else {
+        Vec::new()
+    };
+    let receipt_path = if !diff_mode {
+        positionals.into_iter().next()
+    } else {
+        None
+    };
 
     if diff_mode {
         if diff_paths.len() != 2 {

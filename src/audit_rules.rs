@@ -11,13 +11,27 @@ pub(crate) fn collect_attribute_span(lines: &[&str], start_idx: usize, max_lines
     let mut opened = false;
     let mut in_string = false;
     let mut escaped = false;
+    let mut in_block_comment = false;
     let end = (start_idx + max_lines).min(lines.len());
     for line in &lines[start_idx..end] {
         if !joined.is_empty() {
             joined.push(' ');
         }
         joined.push_str(line.trim());
-        for ch in line.chars() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let ch = chars[i];
+            let next = chars.get(i + 1).copied();
+            if in_block_comment {
+                if ch == '*' && next == Some('/') {
+                    in_block_comment = false;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
             if in_string {
                 if escaped {
                     escaped = false;
@@ -26,6 +40,15 @@ pub(crate) fn collect_attribute_span(lines: &[&str], start_idx: usize, max_lines
                 } else if ch == '"' {
                     in_string = false;
                 }
+                i += 1;
+                continue;
+            }
+            if ch == '/' && next == Some('/') {
+                break;
+            }
+            if ch == '/' && next == Some('*') {
+                in_block_comment = true;
+                i += 2;
                 continue;
             }
             match ch {
@@ -42,6 +65,7 @@ pub(crate) fn collect_attribute_span(lines: &[&str], start_idx: usize, max_lines
                 }
                 _ => {}
             }
+            i += 1;
         }
     }
     joined
@@ -100,7 +124,22 @@ pub(crate) fn has_raw_bool_param(code: &str) -> bool {
         return false;
     };
     let after_fn = &code[fn_pos + 3..];
-    let Some(paren_open) = after_fn.find('(') else {
+    let mut angle_depth = 0_usize;
+    let mut prev_char = '\0';
+    let mut paren_open = None;
+    for (idx, ch) in after_fn.char_indices() {
+        match ch {
+            '<' => angle_depth += 1,
+            '>' if prev_char != '-' => angle_depth = angle_depth.saturating_sub(1),
+            '(' if angle_depth == 0 => {
+                paren_open = Some(idx);
+                break;
+            }
+            _ => {}
+        }
+        prev_char = ch;
+    }
+    let Some(paren_open) = paren_open else {
         return false;
     };
     let inside = &after_fn[paren_open + 1..];
@@ -136,16 +175,21 @@ pub(crate) fn has_box_dyn_error_pub_api(code: &str) -> bool {
     if !is_pub_fn {
         return false;
     }
-    if let Some(pos) = code.find("Box<") {
-        let rest = code[pos + 4..].trim_start();
+    let mut start = 0;
+    while let Some(pos) = code[start..].find("Box<") {
+        let abs = start + pos;
+        let rest = code[abs + 4..].trim_start();
         if let Some(after_dyn) = rest.strip_prefix("dyn")
             && (after_dyn.starts_with(char::is_whitespace) || after_dyn.is_empty())
         {
             let ty = after_dyn.trim_start();
-            return contains_word_at_start(ty, "Error")
+            if contains_word_at_start(ty, "Error")
                 || contains_word_at_start(ty, "std::error::Error")
-                || ty.starts_with("std::error::Error");
+            {
+                return true;
+            }
         }
+        start = abs + 4;
     }
     false
 }
@@ -192,4 +236,27 @@ pub(crate) fn is_silent_error_drop(code: &str) -> bool {
         }
         false
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_bool_param_skips_generic_bounds() {
+        assert!(!has_raw_bool_param("pub fn run<T: Fn(bool)>(cb: T) {}"));
+        assert!(has_raw_bool_param(
+            "pub fn run<T: Fn()>(flag: bool, cb: T) {}"
+        ));
+    }
+
+    #[test]
+    fn box_dyn_error_checks_all_occurrences_and_boundaries() {
+        assert!(has_box_dyn_error_pub_api(
+            "pub fn f(a: Box<u8>) -> Result<(), Box<dyn Error>> {}"
+        ));
+        assert!(!has_box_dyn_error_pub_api(
+            "pub fn f() -> Box<dyn std::error::ErrorKind> {}"
+        ));
+    }
 }

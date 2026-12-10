@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audit::{AuditOptions, run_audit};
-use crate::cli::{ApplyMode, ArgCursor, OutputMode, OverwriteMode, StrictMode};
+use crate::cli::{ApplyMode, ArgCursor, OutputMode, OverwriteMode, StrictMode, required_value};
 use crate::fs_util::{atomic_write, resolve_cwd, run_command_with_timeout, tail_chars};
 use crate::init::{HooksMode, InitOptions, plan_init};
 use crate::json::JsonValue;
@@ -58,7 +58,17 @@ fn apply_wrapper_resolution(cwd: &Path, wrapper: &str, apply: ApplyMode) -> FixS
         };
     }
     let config_path = cwd.join(".cargo").join("config.toml");
-    let existing = fs::read_to_string(&config_path).unwrap_or_default();
+    let existing = match fs::read_to_string(&config_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return FixStep {
+                name: "resolve_wrapper".to_owned(),
+                status: "fail".to_owned(),
+                detail: format!("Failed to read {}: {e}", config_path.display()),
+            };
+        }
+    };
     let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
     let mut replaced = false;
     for line in &mut lines {
@@ -71,13 +81,16 @@ fn apply_wrapper_resolution(cwd: &Path, wrapper: &str, apply: ApplyMode) -> FixS
         }
     }
     if !replaced {
-        if !lines.iter().any(|l| l.trim() == "[build]") {
+        let entry = format!("rustc-wrapper = \"{wrapper}\"");
+        if let Some(build_idx) = lines.iter().position(|l| l.trim() == "[build]") {
+            lines.insert(build_idx + 1, entry);
+        } else {
             if !lines.is_empty() {
                 lines.push(String::new());
             }
             lines.push("[build]".to_owned());
+            lines.push(entry);
         }
-        lines.push(format!("rustc-wrapper = \"{wrapper}\""));
     }
     let updated = format!("{}\n", lines.join("\n"));
     if apply == ApplyMode::Apply {
@@ -120,7 +133,28 @@ fn is_safe_git_url(url: &str) -> bool {
             || url.starts_with("git://"))
 }
 
+fn strip_toml_line_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
 fn extract_git_url(line: &str) -> Option<String> {
+    let line = strip_toml_line_comment(line);
     let mut start = 0;
     while let Some(pos) = line[start..].find("git") {
         let abs = start + pos;
@@ -143,7 +177,8 @@ fn extract_git_url(line: &str) -> Option<String> {
 fn strip_inline_branch_attr(inside: &str) -> String {
     let mut parts = Vec::new();
     let mut current = String::new();
-    let mut in_quote = false;
+    let mut in_double = false;
+    let mut in_single = false;
     let mut escaped = false;
     for ch in inside.chars() {
         if escaped {
@@ -152,15 +187,19 @@ fn strip_inline_branch_attr(inside: &str) -> String {
             continue;
         }
         match ch {
-            '\\' if in_quote => {
+            '\\' if in_double => {
                 escaped = true;
                 current.push(ch);
             }
-            '"' => {
-                in_quote = !in_quote;
+            '"' if !in_single => {
+                in_double = !in_double;
                 current.push(ch);
             }
-            ',' if !in_quote => {
+            '\'' if !in_double => {
+                in_single = !in_single;
+                current.push(ch);
+            }
+            ',' if !in_double && !in_single => {
                 let t = current.trim();
                 let is_branch =
                     t.starts_with("branch") && t["branch".len()..].trim_start().starts_with('=');
@@ -221,7 +260,7 @@ fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
             continue;
         }
         if let Some(url) = extract_git_url(trimmed)
-            && line.rfind('}').is_some()
+            && strip_toml_line_comment(line).rfind('}').is_some()
         {
             if apply == ApplyMode::DryRun {
                 pinned += 1;
@@ -236,8 +275,9 @@ fn pin_git_dependencies(cwd: &Path, apply: ApplyMode) -> FixStep {
                 && let Some(sha) = res.stdout.split_whitespace().next()
                 && sha.len() >= 7
                 && sha.bytes().all(|b| b.is_ascii_hexdigit())
-                && let Some(brace_start) = line.find('{')
-                && let Some(brace_end) = line.rfind('}')
+                && let code_part = strip_toml_line_comment(line)
+                && let Some(brace_start) = code_part.find('{')
+                && let Some(brace_end) = code_part.rfind('}')
                 && brace_end > brace_start
             {
                 *line = render_pinned_git_line(line, brace_start, brace_end, sha);
@@ -305,6 +345,7 @@ fn fix_allow_reasons(cwd: &Path, apply: ApplyMode) -> FixStep {
 
     let mut matched = 0_usize;
     let mut updated_files = 0_usize;
+    let mut write_failures = 0_usize;
     for file in rs_files {
         let Ok(content) = fs::read_to_string(&file) else {
             continue;
@@ -313,33 +354,40 @@ fn fix_allow_reasons(cwd: &Path, apply: ApplyMode) -> FixStep {
         let mut out_lines = Vec::new();
         for line in content.lines() {
             let trimmed = line.trim();
-            if (trimmed.starts_with("#[allow(") || trimmed.starts_with("#![allow("))
-                && trimmed.ends_with(")]")
-                && !trimmed.contains("reason =")
-                && !trimmed.contains("reason=")
+            let (code_only, trailing_comment) = match trimmed.find("//") {
+                Some(pos) => (trimmed[..pos].trim_end(), &trimmed[pos..]),
+                None => (trimmed, ""),
+            };
+            if (code_only.starts_with("#[allow(") || code_only.starts_with("#![allow("))
+                && code_only.ends_with(")]")
+                && !code_only.contains("reason =")
+                && !code_only.contains("reason=")
             {
-                matched += 1;
-                if apply == ApplyMode::Apply {
-                    let indent_len = line.len() - line.trim_start().len();
-                    let indent = &line[..indent_len];
-                    let prefix_len = if trimmed.starts_with("#![allow(") {
-                        "#![allow(".len()
-                    } else {
-                        "#[allow(".len()
-                    };
-                    let attr_prefix = if trimmed.starts_with("#![allow(") {
-                        "#![allow("
-                    } else {
-                        "#[allow("
-                    };
-                    let inner = trimmed[prefix_len..trimmed.len() - 2]
-                        .trim_end()
-                        .trim_end_matches(',');
-                    out_lines.push(format!(
-                        "{indent}{attr_prefix}{inner}, reason = \"TODO: document reason\")]"
-                    ));
-                    changed = true;
-                    continue;
+                let attr_prefix = if code_only.starts_with("#![allow(") {
+                    "#![allow("
+                } else {
+                    "#[allow("
+                };
+                let inner = code_only[attr_prefix.len()..code_only.len() - 2]
+                    .trim()
+                    .trim_end_matches(',');
+                if !inner.is_empty() {
+                    matched += 1;
+                    if apply == ApplyMode::Apply {
+                        let indent_len = line.len() - line.trim_start().len();
+                        let indent = &line[..indent_len];
+                        let comment_suffix = if trailing_comment.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {trailing_comment}")
+                        };
+                        out_lines.push(format!(
+                            "{indent}{attr_prefix}{inner}, reason = \"TODO: document reason\")]\
+                             {comment_suffix}"
+                        ));
+                        changed = true;
+                        continue;
+                    }
                 }
             }
             out_lines.push(line.to_owned());
@@ -353,11 +401,15 @@ fn fix_allow_reasons(cwd: &Path, apply: ApplyMode) -> FixStep {
             .is_ok()
             {
                 updated_files += 1;
+            } else {
+                write_failures += 1;
             }
         }
     }
 
-    let detail = if matched == 0 {
+    let detail = if write_failures > 0 {
+        format!("Failed to write {write_failures} file(s) while updating allow reasons.")
+    } else if matched == 0 {
         "No #[allow(...)] attributes missing reason.".to_owned()
     } else if apply == ApplyMode::Apply {
         format!(
@@ -368,7 +420,9 @@ fn fix_allow_reasons(cwd: &Path, apply: ApplyMode) -> FixStep {
     };
     FixStep {
         name: "allow_reasons".to_owned(),
-        status: if matched > 0 && apply == ApplyMode::DryRun {
+        status: if write_failures > 0 {
+            "fail"
+        } else if matched > 0 && apply == ApplyMode::DryRun {
             "would_fix"
         } else {
             "pass"
@@ -576,8 +630,14 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut pin_git = PinGitMode::Skip;
 
     let mut cur = ArgCursor::new(args);
+    let mut cli_err: Option<String> = None;
     while let Some(arg) = cur.next_arg() {
-        if arg == "--apply" {
+        if arg == "-h" || arg == "--help" {
+            println!(
+                "Usage: ohmyrust fix [--cwd <dir>] [--apply | --dry-run] [--pin-git] [--resolve-wrapper <name>] [--json]"
+            );
+            return 0;
+        } else if arg == "--apply" {
             apply = ApplyMode::Apply;
         } else if arg == "--dry-run" {
             apply = ApplyMode::DryRun;
@@ -585,11 +645,46 @@ pub fn run_cli(args: &[String]) -> i32 {
             mode = OutputMode::Json;
         } else if arg == "--pin-git" {
             pin_git = PinGitMode::Pin;
-        } else if let Some(val) = cur.match_value(arg, "--resolve-wrapper") {
-            resolve_wrapper = Some(val.to_owned());
-        } else if let Some(val) = cur.match_value(arg, "--cwd") {
-            cwd_arg = Some(PathBuf::from(val));
+        } else {
+            match required_value(&mut cur, arg, "--resolve-wrapper") {
+                Ok(Some(val)) => {
+                    resolve_wrapper = Some(val.to_owned());
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--cwd") {
+                Ok(Some(val)) => {
+                    cwd_arg = Some(PathBuf::from(val));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            cli_err = Some(format!("Unknown argument '{arg}'"));
+            break;
         }
+    }
+
+    if let Some(err) = cli_err {
+        if mode == OutputMode::Json {
+            let val = JsonValue::from_pairs(vec![
+                ("status", JsonValue::String("error".to_owned())),
+                ("exit_code", JsonValue::Integer(2)),
+                ("error", JsonValue::String(err)),
+            ]);
+            println!("{}", val.to_pretty_string());
+        } else {
+            eprintln!("Error: {err}");
+        }
+        return 2;
     }
 
     let report = run_fix_with_options(&FixOptions {

@@ -209,18 +209,34 @@ pub(crate) fn inspect_safety_comment(
         if l.contains("PRE:") || l.contains("POST:") || l.contains("INVARIANT:") {
             *has_tag = true;
         }
-        if let Some(pos) = l.find("SAFETY:") {
-            let after = l[pos + "SAFETY:".len()..].trim();
-            if !after.is_empty() {
-                if !buf.is_empty() {
-                    buf.push(' ');
-                }
-                buf.push_str(after);
+        let text = if let Some(pos) = l.find("SAFETY:") {
+            l[pos + "SAFETY:".len()..].trim()
+        } else if l.starts_with("//")
+            || l.starts_with("/*")
+            || l.starts_with('*')
+            || l.ends_with("*/")
+        {
+            l.trim_start_matches("//")
+                .trim_start_matches("/*")
+                .trim_end_matches("*/")
+                .trim_start_matches('*')
+                .trim()
+        } else {
+            ""
+        };
+        if !text.is_empty() && !text.starts_with("#[") {
+            if !buf.is_empty() {
+                buf.push(' ');
             }
+            buf.push_str(text);
         }
     };
 
-    collect_line(lines[unsafe_idx], &mut safety_text, &mut has_contract_tag);
+    collect_line(
+        lines[unsafe_idx].trim(),
+        &mut safety_text,
+        &mut has_contract_tag,
+    );
     let mut back = unsafe_idx;
     while back > 0 {
         back -= 1;
@@ -229,6 +245,7 @@ pub(crate) fn inspect_safety_comment(
             || prev.starts_with("//")
             || prev.starts_with("/*")
             || prev.starts_with('*')
+            || prev.ends_with("*/")
             || prev.starts_with("#[")
         {
             collect_line(prev, &mut safety_text, &mut has_contract_tag);

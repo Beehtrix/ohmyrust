@@ -245,6 +245,29 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
+fn toml_bracket_delta(line: &str) -> (usize, usize) {
+    let mut opens = 0_usize;
+    let mut closes = 0_usize;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '[' if !in_double && !in_single => opens += 1,
+            ']' if !in_double && !in_single => closes += 1,
+            _ => {}
+        }
+    }
+    (opens, closes)
+}
+
 fn update_codex_toml(
     path: &Path,
     action: McpInstallAction,
@@ -276,12 +299,12 @@ fn update_codex_toml(
             if array_depth == 0
                 && header_part.starts_with('[')
                 && !header_part.starts_with("[mcp_servers.ohmyrust.")
+                && !header_part.starts_with("[mcp_servers.\"ohmyrust\".")
             {
                 skipping = false;
             } else {
-                array_depth = array_depth
-                    .saturating_add(header_part.matches('[').count())
-                    .saturating_sub(header_part.matches(']').count());
+                let (opens, closes) = toml_bracket_delta(header_part);
+                array_depth = array_depth.saturating_add(opens).saturating_sub(closes);
                 continue;
             }
         }

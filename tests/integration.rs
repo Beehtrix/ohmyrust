@@ -1409,3 +1409,117 @@ fn audit_scopes_suppress_production_rules_and_report_scope_metadata() {
     assert!(json.contains("\"findings_by_scope\""), "{json}");
     assert!(json.contains("\"density_per_kloc\""), "{json}");
 }
+
+#[test]
+fn regression_fixes_for_mcp_inspect_and_audit_precision() {
+    let tmp = temp_dir("regression");
+    fs::create_dir_all(tmp.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.join("Cargo.toml"),
+        "[package]\nname = \"reg\"\nversion = \"0.1.0\"\nedition = \"2024\"\nexclude = [\"*\"]\n\n[dependencies.tokio]\nversion = \"1\"\nfeatures = [\n  \"full\"\n]\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.join("src/lib.rs"),
+        "pub fn sync_fn() { let _ = std::fs::read_to_string(\"a\"); }\n\
+         pub fn chan() { let _ = std::sync::mpsc::channel::<fn() -> u8>(); }\n\
+         #[cfg(test)]\nmod tests {\n  #[tokio::test]\n  async fn t() {}\n}\n",
+    )
+    .expect("write lib.rs");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    let rules: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(!rules.contains(&"WILDCARD_DEP_VERSION"), "{rules:?}");
+    assert!(!rules.contains(&"BLOCKING_IN_ASYNC_FILE"), "{rules:?}");
+    assert!(rules.contains(&"TOKIO_FULL_IN_LIB"), "{rules:?}");
+    assert!(rules.contains(&"UNBOUNDED_CHANNEL"), "{rules:?}");
+
+    // MCP prescribe rejects path traversal in diagnoses.
+    let prescribe_req = ohmyrust::json::JsonValue::from_pairs(vec![
+        (
+            "jsonrpc",
+            ohmyrust::json::JsonValue::String("2.0".to_owned()),
+        ),
+        ("id", ohmyrust::json::JsonValue::Integer(1)),
+        (
+            "method",
+            ohmyrust::json::JsonValue::String("tools/call".to_owned()),
+        ),
+        (
+            "params",
+            ohmyrust::json::JsonValue::from_pairs(vec![
+                (
+                    "name",
+                    ohmyrust::json::JsonValue::String("ohmyrust_prescribe".to_owned()),
+                ),
+                (
+                    "arguments",
+                    ohmyrust::json::JsonValue::from_pairs(vec![
+                        (
+                            "cwd",
+                            ohmyrust::json::JsonValue::String(tmp.to_string_lossy().into_owned()),
+                        ),
+                        (
+                            "diagnoses",
+                            ohmyrust::json::JsonValue::String("../escape.json".to_owned()),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ])
+    .to_compact_string();
+    let prescribe_res =
+        ohmyrust::mcp::handle_mcp_request(&prescribe_req).expect("prescribe response");
+    assert!(
+        prescribe_res.contains("\"isError\":true") || prescribe_res.contains("\"error\""),
+        "{prescribe_res}"
+    );
+
+    // MCP inspect rejects partial diff (base without head).
+    let inspect_req = ohmyrust::json::JsonValue::from_pairs(vec![
+        (
+            "jsonrpc",
+            ohmyrust::json::JsonValue::String("2.0".to_owned()),
+        ),
+        ("id", ohmyrust::json::JsonValue::Integer(2)),
+        (
+            "method",
+            ohmyrust::json::JsonValue::String("tools/call".to_owned()),
+        ),
+        (
+            "params",
+            ohmyrust::json::JsonValue::from_pairs(vec![
+                (
+                    "name",
+                    ohmyrust::json::JsonValue::String("ohmyrust_inspect".to_owned()),
+                ),
+                (
+                    "arguments",
+                    ohmyrust::json::JsonValue::from_pairs(vec![
+                        (
+                            "cwd",
+                            ohmyrust::json::JsonValue::String(tmp.to_string_lossy().into_owned()),
+                        ),
+                        (
+                            "base",
+                            ohmyrust::json::JsonValue::String("base.json".to_owned()),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ])
+    .to_compact_string();
+    let inspect_res = ohmyrust::mcp::handle_mcp_request(&inspect_req).expect("inspect response");
+    assert!(
+        inspect_res.contains("\"isError\":true") || inspect_res.contains("\"error\""),
+        "{inspect_res}"
+    );
+}
