@@ -56,6 +56,26 @@ fn skill_md_exists_under_500_lines_and_valid_frontmatter() {
     let lines: Vec<&str> = content.lines().collect();
     assert!(lines.len() < 500, "SKILL.md too long: {}", lines.len());
     assert!(content.starts_with("---\nname: ohmyrust\ndescription:"));
+    let closing = lines[1..]
+        .iter()
+        .position(|line| line.trim() == "---")
+        .expect("SKILL.md frontmatter must have a closing `---` line");
+    for (idx, line) in lines[1..1 + closing].iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || line.starts_with([' ', '\t']) {
+            continue;
+        }
+        if let Some((_, value)) = trimmed.split_once(':') {
+            let value = value.trim();
+            if !value.starts_with(['"', '\'', '>', '|', '[', '{']) {
+                assert!(
+                    !value.contains(": "),
+                    "SKILL.md frontmatter line {} contains unquoted `: ` in plain YAML scalar, which breaks strict YAML parsers: {line}",
+                    idx + 2,
+                );
+            }
+        }
+    }
     assert!(
         !content.contains(".mjs"),
         "SKILL.md must not reference .mjs"

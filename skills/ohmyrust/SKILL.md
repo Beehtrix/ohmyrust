@@ -1,6 +1,6 @@
 ---
 name: ohmyrust
-description: Autonomous Rust engineering skill and CLI toolkit for AI coding agents. Scaffolds clean Rust projects (CLI, library, Axum service, workspace, GPU GUIs: anomalyco/rune, GPUI, Iced, egui), audits environments and RUSTC_WRAPPER conflicts (kache, cargo-steward, cargo-gc, rust-cache), accelerates inner loops (blaze, relax, cranelift, bacon, nextest), enforces BeautifulRust lints and 24 static anti-pattern & anti-cheat checks, emits taint-tracked verification receipts, manages ./target disk bloat, and guides parity-verified porting (fast-anything, rust-anything). Do not use for non-Rust projects with no Rust migration goal.
+description: "Autonomous Rust engineering skill and CLI toolkit for AI coding agents. Scaffolds clean Rust projects (CLI, library, Axum service, workspace, GPU GUIs: anomalyco/rune, GPUI, Iced, egui), audits environments and RUSTC_WRAPPER conflicts (kache, cargo-steward, cargo-gc, rust-cache), accelerates inner loops (blaze, relax, cranelift, bacon, nextest), enforces BeautifulRust lints and 24 static anti-pattern & anti-cheat checks, emits taint-tracked verification receipts, manages ./target disk bloat, and guides parity-verified porting (fast-anything, rust-anything). Do not use for non-Rust projects with no Rust migration goal."
 ---
 
 # ohmyrust
