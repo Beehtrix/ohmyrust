@@ -78,7 +78,7 @@ ohmyrust install --mcp
 Or use the **GitHub Action** in any CI workflow:
 
 ```yaml
-- uses: agnogad/ohmyrust@v0.4.1
+- uses: agnogad/ohmyrust@v0.5.0
   with:
     strict: "true"
     receipt: "true"

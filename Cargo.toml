@@ -1,6 +1,6 @@
 [package]
 name = "ohmyrust"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 description = "Rust AI-agent skill & deterministic CLI toolkit for starting, caching, linting, testing, and porting Rust projects."
 license = "MIT"
