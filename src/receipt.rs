@@ -44,7 +44,8 @@ pub struct VerificationReceipt {
     pub inline_asm_count: usize,
     pub unsafe_verification: String,
     cases: Vec<CaseReceipt>,
-    improvements: Vec<ImprovementReceipt>,
+    /// Serialized `ImprovementReceipt`s, stored once so `improve` and the receipt share one form.
+    improvements: Vec<JsonValue>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,14 +87,15 @@ pub(crate) struct ImprovementReceipt {
 }
 
 impl ImprovementReceipt {
-    pub(crate) fn to_json(&self) -> JsonValue {
-        use crate::investigate::{SCHEMA, count, text};
+    pub(crate) fn into_json(self) -> JsonValue {
+        use crate::investigate::{SCHEMA, count};
         JsonValue::from_pairs(vec![
             ("schema_version", SCHEMA),
-            ("case_id", text(&self.case_id)),
+            ("case_id", JsonValue::String(self.case_id)),
             (
                 "prescription_id",
-                self.prescription_id.as_ref().map_or(JsonValue::Null, text),
+                self.prescription_id
+                    .map_or(JsonValue::Null, JsonValue::String),
             ),
             ("before_rule_count", count(self.before_rule_count)),
             ("after_rule_count", count(self.after_rule_count)),
@@ -104,14 +106,11 @@ impl ImprovementReceipt {
                 "audit_rule_cleared",
                 JsonValue::Bool(self.audit_rule_cleared),
             ),
-            ("gate_status", text(&self.gate_status)),
+            ("gate_status", JsonValue::String(self.gate_status)),
             ("tainted", JsonValue::Bool(self.tainted)),
-            ("pre_audit", self.pre_audit.clone()),
-            ("post_audit", self.post_audit.clone()),
-            (
-                "changed_files",
-                JsonValue::Array(self.changed_files.clone()),
-            ),
+            ("pre_audit", self.pre_audit),
+            ("post_audit", self.post_audit),
+            ("changed_files", JsonValue::Array(self.changed_files)),
         ])
     }
 }
@@ -365,7 +364,7 @@ impl VerificationReceipt {
         self.taint_reasons.push(reason);
     }
 
-    pub(crate) fn record_case(&mut self, case: CaseReceipt, improvement: ImprovementReceipt) {
+    pub(crate) fn record_case(&mut self, case: CaseReceipt, improvement: JsonValue) {
         self.cases.push(case);
         self.improvements.push(improvement);
     }
@@ -439,15 +438,7 @@ impl VerificationReceipt {
             ));
         }
         if !self.improvements.is_empty() {
-            fields.push((
-                "improvements",
-                JsonValue::Array(
-                    self.improvements
-                        .iter()
-                        .map(ImprovementReceipt::to_json)
-                        .collect(),
-                ),
-            ));
+            fields.push(("improvements", JsonValue::Array(self.improvements.clone())));
         }
         JsonValue::from_pairs(fields)
     }

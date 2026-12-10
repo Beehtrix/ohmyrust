@@ -440,11 +440,16 @@ pub fn run_improve(opts: &ImproveOptions) -> Result<(JsonValue, String, i32), St
         && after_file_rule_count < before_file_rule_count
         && after_rule_count < before_rule_count
         && post.audit.waived_count <= waived_count;
-    let gate_status = gate.as_ref().map_or("not_run", |g| g.status.as_str());
-    let mut receipt = gate
+    // Serialize the gate report before taking its receipt by value.
+    let gate_json = gate
         .as_ref()
-        .and_then(|g| g.receipt.clone())
-        .unwrap_or_else(|| build_audit_only_receipt(&cwd, post.audit.waived_count));
+        .map_or(JsonValue::Null, crate::gate::GateReport::to_json);
+    let (gate_status, gate_receipt) = match gate {
+        Some(g) => (g.status.as_str(), g.receipt),
+        None => ("not_run", None),
+    };
+    let mut receipt =
+        gate_receipt.unwrap_or_else(|| build_audit_only_receipt(&cwd, post.audit.waived_count));
     if gate_status != "pass" {
         receipt.mark_case_taint(format!("improvement gate: {gate_status}"));
     }
@@ -498,17 +503,6 @@ pub fn run_improve(opts: &ImproveOptions) -> Result<(JsonValue, String, i32), St
         post_audit: audit_summary(&post.audit),
         changed_files,
     };
-    let verification = improvement.to_json();
-    receipt.record_case(
-        CaseReceipt {
-            case_id: opts.case.clone(),
-            rule_id: saved.rule.clone(),
-            file: saved.file.clone(),
-            source_hash: saved.source_hash,
-        },
-        improvement,
-    );
-    save_json(&cwd, RECEIPT_PATH, &receipt.to_json())?;
     let code = if !audit_rule_cleared || (opts.gate && receipt.tainted) {
         2
     } else {
@@ -525,11 +519,22 @@ pub fn run_improve(opts: &ImproveOptions) -> Result<(JsonValue, String, i32), St
         "ohmyrust improve — {status} for {} ({})\n  Rule count: {} → {after_rule_count}; case gone: {case_gone}; gate: {gate_status}\n  Receipt: {RECEIPT_PATH}",
         opts.case, saved.rule, before_rule_count
     );
+    let verification = improvement.into_json();
+    receipt.record_case(
+        CaseReceipt {
+            case_id: opts.case.clone(),
+            rule_id: saved.rule,
+            file: saved.file,
+            source_hash: saved.source_hash,
+        },
+        verification.clone(),
+    );
+    save_json(&cwd, RECEIPT_PATH, &receipt.to_json())?;
     Ok((JsonValue::from_pairs(vec![
         ("schema_version", SCHEMA), ("status", text(status)), ("exit_code", JsonValue::Integer(i64::from(code))),
         ("case_id", text(&opts.case)), ("mode", text(if applied.is_some() { "apply" } else { "verify" })),
         ("verification", verification), ("receipt_ref", text(RECEIPT_PATH)),
-        ("gate", gate.as_ref().map_or(JsonValue::Null, crate::gate::GateReport::to_json)),
+        ("gate", gate_json),
         ("recovery", applied.map_or(JsonValue::Null, |_| text("Review the manifest diff. To revert, restore only the target line from your reviewed baseline after comparing the reported hash; no automatic rollback was attempted."))),
     ]), human, code))
 }
