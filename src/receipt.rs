@@ -43,9 +43,80 @@ pub struct VerificationReceipt {
     pub ffi_extern_count: usize,
     pub inline_asm_count: usize,
     pub unsafe_verification: String,
+    cases: Vec<CaseReceipt>,
+    improvements: Vec<ImprovementReceipt>,
 }
 
-fn fnv1a_64_hex(bytes: &[u8]) -> String {
+#[derive(Debug, Clone)]
+pub(crate) struct CaseReceipt {
+    pub case_id: String,
+    pub rule_id: String,
+    pub file: String,
+    pub source_hash: String,
+}
+
+impl CaseReceipt {
+    fn to_json(&self) -> JsonValue {
+        use crate::investigate::{SCHEMA, text};
+        JsonValue::from_pairs(vec![
+            ("schema_version", SCHEMA),
+            ("case_id", text(&self.case_id)),
+            ("rule_id", text(&self.rule_id)),
+            ("file", text(&self.file)),
+            ("source_hash", text(&self.source_hash)),
+        ])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ImprovementReceipt {
+    pub case_id: String,
+    pub prescription_id: Option<String>,
+    pub before_rule_count: usize,
+    pub after_rule_count: usize,
+    pub before_file_rule_count: usize,
+    pub after_file_rule_count: usize,
+    pub case_gone: bool,
+    pub audit_rule_cleared: bool,
+    pub gate_status: String,
+    pub tainted: bool,
+    pub pre_audit: JsonValue,
+    pub post_audit: JsonValue,
+    pub changed_files: Vec<JsonValue>,
+}
+
+impl ImprovementReceipt {
+    pub(crate) fn to_json(&self) -> JsonValue {
+        use crate::investigate::{SCHEMA, count, text};
+        JsonValue::from_pairs(vec![
+            ("schema_version", SCHEMA),
+            ("case_id", text(&self.case_id)),
+            (
+                "prescription_id",
+                self.prescription_id.as_ref().map_or(JsonValue::Null, text),
+            ),
+            ("before_rule_count", count(self.before_rule_count)),
+            ("after_rule_count", count(self.after_rule_count)),
+            ("before_file_rule_count", count(self.before_file_rule_count)),
+            ("after_file_rule_count", count(self.after_file_rule_count)),
+            ("case_gone", JsonValue::Bool(self.case_gone)),
+            (
+                "audit_rule_cleared",
+                JsonValue::Bool(self.audit_rule_cleared),
+            ),
+            ("gate_status", text(&self.gate_status)),
+            ("tainted", JsonValue::Bool(self.tainted)),
+            ("pre_audit", self.pre_audit.clone()),
+            ("post_audit", self.post_audit.clone()),
+            (
+                "changed_files",
+                JsonValue::Array(self.changed_files.clone()),
+            ),
+        ])
+    }
+}
+
+pub(crate) fn fnv1a_64_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
         hash ^= u64::from(b);
@@ -273,10 +344,32 @@ pub fn build_receipt(
         ffi_extern_count: metrics.ffi_extern_count,
         inline_asm_count: metrics.inline_asm_count,
         unsafe_verification: unsafe_verification.to_owned(),
+        cases: Vec::new(),
+        improvements: Vec::new(),
     }
 }
 
+pub(crate) fn build_audit_only_receipt(cwd: &Path, waived: usize) -> VerificationReceipt {
+    let metrics = collect_code_metrics(cwd);
+    let unsafe_status = if metrics.unsafe_blocks_count > 0 {
+        "unverified"
+    } else {
+        "none (no unsafe)"
+    };
+    build_receipt(cwd, &[], &[], waived, &metrics, unsafe_status)
+}
+
 impl VerificationReceipt {
+    pub(crate) fn mark_case_taint(&mut self, reason: String) {
+        self.tainted = true;
+        self.taint_reasons.push(reason);
+    }
+
+    pub(crate) fn record_case(&mut self, case: CaseReceipt, improvement: ImprovementReceipt) {
+        self.cases.push(case);
+        self.improvements.push(improvement);
+    }
+
     pub fn to_json(&self) -> JsonValue {
         let to_arr = |items: &[String]| {
             JsonValue::Array(items.iter().cloned().map(JsonValue::String).collect())
@@ -326,7 +419,7 @@ impl VerificationReceipt {
             ),
         ]);
 
-        JsonValue::from_pairs(vec![
+        let mut fields = vec![
             ("generated_at", JsonValue::String(self.generated_at.clone())),
             ("git_head", opt_str(&self.git_head)),
             ("rustc_version", opt_str(&self.rustc_version)),
@@ -338,7 +431,25 @@ impl VerificationReceipt {
             ("degraded_steps", to_arr(&self.degraded_steps)),
             ("skipped_steps", to_arr(&self.skipped_steps)),
             ("assumptions", assumptions),
-        ])
+        ];
+        if !self.cases.is_empty() {
+            fields.push((
+                "cases",
+                JsonValue::Array(self.cases.iter().map(CaseReceipt::to_json).collect()),
+            ));
+        }
+        if !self.improvements.is_empty() {
+            fields.push((
+                "improvements",
+                JsonValue::Array(
+                    self.improvements
+                        .iter()
+                        .map(ImprovementReceipt::to_json)
+                        .collect(),
+                ),
+            ));
+        }
+        JsonValue::from_pairs(fields)
     }
 }
 

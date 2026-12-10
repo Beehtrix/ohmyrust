@@ -171,6 +171,19 @@ fn degraded_step(name: &str, reason: &str) -> GateStep {
 
 pub fn run_gate(opts: &GateOptions) -> GateReport {
     let cwd = resolve_cwd(Some(&opts.cwd));
+    run_gate_inner(opts, &load_gate_overrides(&cwd), cwd)
+}
+
+/// Case verification runs built-in gate commands, not project-provided argument overrides.
+pub(crate) fn run_gate_with_defaults(opts: &GateOptions) -> GateReport {
+    run_gate_inner(
+        opts,
+        &GateOverrides::default(),
+        resolve_cwd(Some(&opts.cwd)),
+    )
+}
+
+fn run_gate_inner(opts: &GateOptions, overrides: &GateOverrides, cwd: PathBuf) -> GateReport {
     let cargo_toml_path = cwd.join("Cargo.toml");
     if !cargo_toml_path.exists() {
         return GateReport {
@@ -184,7 +197,6 @@ pub fn run_gate(opts: &GateOptions) -> GateReport {
         };
     }
 
-    let overrides = load_gate_overrides(&cwd);
     let is_skipped = |name: &str| opts.skip.iter().any(|s| s == name);
     let mut gates = Vec::new();
     let is_strict = opts.strict == StrictMode::Strict;

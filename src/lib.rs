@@ -12,13 +12,16 @@ pub mod doctor;
 pub mod fix;
 pub mod fs_util;
 pub mod gate;
+pub mod improve;
 pub mod init;
 pub mod inspect;
 pub mod install;
+pub mod investigate;
 pub mod json;
 pub mod mcp;
 pub mod mcp_install;
 pub mod port;
+pub mod prescribe;
 pub mod receipt;
 pub mod scaffold;
 pub mod timings;
@@ -35,6 +38,9 @@ pub fn help_text() -> &'static str {
        doctor [--cwd <dir>] [--json]                         Audit toolchain, wrappers, and Cargo.toml\n  \
        init [--cwd <dir>] [--apply] [--linker mold] [--hooks] Scaffold clippy.toml, [lints], deny.toml, CI, hooks\n  \
        audit [--cwd <dir>] [--changed] [--strict] [--format sarif|github] Zero-compile 24-rule static scan\n  \
+       investigate [--cwd DIR] [--rule R] [--finding ID] [--scope production|all] [--context N] [--save] [--json] Examine audit evidence\n  \
+       prescribe [--cwd DIR] [--case ID] [--diagnoses FILE.json] [--json] Rank case-specific prescriptions\n  \
+       improve --case ID [--plan|--apply|--verify] [--cwd DIR] [--gate] [--json] Plan or verify case improvements\n  \
        waive <RULE_ID> --reason \"...\" [--file <path>]        Record a justified rule waiver in .ohmyrust/project.json\n  \
        fix [--cwd <dir>] [--apply] [--resolve-wrapper kache] [--pin-git]  Auto-fix configs, fmt, clippy, wrapper, git\n  \
        deps [--cwd <dir>] [--json]                           Inspect Cargo.lock for duplicates and advisories\n  \
