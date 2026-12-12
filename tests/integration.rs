@@ -2084,6 +2084,53 @@ fn regression_fixes_for_mcp_inspect_and_audit_precision() {
         "{prescribe_res}"
     );
 
+    // MCP prescribe validates the severity and scope filters like the CLI.
+    for (key, value, expected) in [
+        ("severity", "fatal", "severity must be error or warn"),
+        ("scope", "all", "scope must be one of"),
+    ] {
+        let req = ohmyrust::json::JsonValue::from_pairs(vec![
+            (
+                "jsonrpc",
+                ohmyrust::json::JsonValue::String("2.0".to_owned()),
+            ),
+            ("id", ohmyrust::json::JsonValue::Integer(1)),
+            (
+                "method",
+                ohmyrust::json::JsonValue::String("tools/call".to_owned()),
+            ),
+            (
+                "params",
+                ohmyrust::json::JsonValue::from_pairs(vec![
+                    (
+                        "name",
+                        ohmyrust::json::JsonValue::String("ohmyrust_prescribe".to_owned()),
+                    ),
+                    (
+                        "arguments",
+                        ohmyrust::json::JsonValue::from_pairs(vec![
+                            (
+                                "cwd",
+                                ohmyrust::json::JsonValue::String(
+                                    tmp.to_string_lossy().into_owned(),
+                                ),
+                            ),
+                            (key, ohmyrust::json::JsonValue::String(value.to_owned())),
+                        ]),
+                    ),
+                ]),
+            ),
+        ])
+        .to_compact_string();
+        let res = ohmyrust::mcp::handle_mcp_request(&req).expect("prescribe response");
+        assert!(res.contains(expected), "{res}");
+    }
+    let list =
+        ohmyrust::mcp::handle_mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .expect("tools/list response");
+    assert!(list.contains("Filter by severity: error or warn"), "{list}");
+    assert!(list.contains("Filter by scope: production, test"), "{list}");
+
     // MCP inspect rejects partial diff (base without head).
     let inspect_req = ohmyrust::json::JsonValue::from_pairs(vec![
         (
@@ -2253,4 +2300,73 @@ fn clean_rejects_an_invalid_min_mb() {
         err.contains("--min-mb requires a non-negative number"),
         "got {err:?}"
     );
+}
+
+#[test]
+fn mcp_prescribe_applies_severity_and_scope_filters() {
+    let tmp = TempGuard(temp_dir("mcp-prescribe-filters"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"pf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/lib.rs"),
+        "pub fn p(x: Option<u8>) -> u8 { x.unwrap() }\n",
+    )
+    .expect("write lib.rs");
+    fs::create_dir_all(tmp.0.join("tests")).expect("mkdir tests");
+    fs::write(
+        tmp.0.join("tests/t.rs"),
+        "#![allow(clippy::many_single_char_names)]\nfn test() {}\n",
+    )
+    .expect("write test fixture");
+
+    let call = |args: Vec<(&str, &str)>| {
+        let mut pairs = vec![(
+            "cwd",
+            ohmyrust::json::JsonValue::String(tmp.0.to_string_lossy().into_owned()),
+        )];
+        for (k, v) in args {
+            pairs.push((k, ohmyrust::json::JsonValue::String(v.to_owned())));
+        }
+        let req = ohmyrust::json::JsonValue::from_pairs(vec![
+            (
+                "jsonrpc",
+                ohmyrust::json::JsonValue::String("2.0".to_owned()),
+            ),
+            ("id", ohmyrust::json::JsonValue::Integer(1)),
+            (
+                "method",
+                ohmyrust::json::JsonValue::String("tools/call".to_owned()),
+            ),
+            (
+                "params",
+                ohmyrust::json::JsonValue::from_pairs(vec![
+                    (
+                        "name",
+                        ohmyrust::json::JsonValue::String("ohmyrust_prescribe".to_owned()),
+                    ),
+                    ("arguments", ohmyrust::json::JsonValue::from_pairs(pairs)),
+                ]),
+            ),
+        ])
+        .to_compact_string();
+        ohmyrust::mcp::handle_mcp_request(&req).expect("prescribe response")
+    };
+
+    let all = call(vec![]);
+    assert!(all.contains("PROD_UNWRAP"), "{all}");
+    assert!(all.contains("ALLOW_WITHOUT_REASON"), "{all}");
+    let production = call(vec![("severity", "error"), ("scope", "production")]);
+    assert!(production.contains("PROD_UNWRAP"), "{production}");
+    assert!(!production.contains("ALLOW_WITHOUT_REASON"), "{production}");
+    let test_warn = call(vec![("severity", "warn"), ("scope", "test")]);
+    assert!(test_warn.contains("ALLOW_WITHOUT_REASON"), "{test_warn}");
+    assert!(!test_warn.contains("PROD_UNWRAP"), "{test_warn}");
+    let none = call(vec![("severity", "error"), ("scope", "bench")]);
+    assert!(!none.contains("PROD_UNWRAP"), "{none}");
+    assert!(!none.contains("ALLOW_WITHOUT_REASON"), "{none}");
+    assert!(!none.contains("\"isError\":true"), "{none}");
 }

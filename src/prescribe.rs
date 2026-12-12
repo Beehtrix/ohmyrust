@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::audit_scope::Scope;
 use crate::cli::{ArgCursor, case_command_output, required_value};
 use crate::investigate::{
     Case, DEFAULT_CONTEXT, InvestigationOptions, SCHEMA, ScopeFilter, get, read_json,
@@ -640,9 +641,43 @@ pub struct PrescriptionOptions {
     pub cwd: PathBuf,
     pub case: Option<String>,
     pub diagnoses: Option<PathBuf>,
+    pub severity: Option<String>,
+    pub scope: Option<String>,
+}
+
+const SEVERITIES: &[&str] = &["error", "warn"];
+const SCOPES: &[Scope] = &[
+    Scope::Production,
+    Scope::Test,
+    Scope::Bench,
+    Scope::Example,
+    Scope::BuildScript,
+];
+
+/// Validate a `--severity` value against the severities that cases carry.
+fn parse_severity(value: &str) -> Result<&'static str, String> {
+    SEVERITIES
+        .iter()
+        .copied()
+        .find(|s| *s == value)
+        .ok_or_else(|| "severity must be error or warn".to_owned())
+}
+
+/// Validate a `--scope` value against the scope names that cases carry.
+fn parse_scope(value: &str) -> Result<Scope, String> {
+    SCOPES
+        .iter()
+        .copied()
+        .find(|s| s.as_str() == value)
+        .ok_or_else(|| {
+            let names: Vec<_> = SCOPES.iter().map(|s| s.as_str()).collect();
+            format!("scope must be one of: {}", names.join(", "))
+        })
 }
 
 pub fn run_prescribe(opts: &PrescriptionOptions) -> Result<(JsonValue, String), String> {
+    let severity = opts.severity.as_deref().map(parse_severity).transpose()?;
+    let scope = opts.scope.as_deref().map(parse_scope).transpose()?;
     let report = run_investigate(&InvestigationOptions {
         cwd: opts.cwd.clone(),
         rule: None,
@@ -662,6 +697,8 @@ pub fn run_prescribe(opts: &PrescriptionOptions) -> Result<(JsonValue, String), 
         .cases
         .iter()
         .filter(|c| opts.case.as_ref().is_none_or(|id| id == &c.id))
+        .filter(|c| severity.is_none_or(|s| s == c.severity))
+        .filter(|c| scope.is_none_or(|s| s == c.scope))
         .map(|c| {
             let diagnosis = diagnoses.get(&c.id);
             (
@@ -719,12 +756,14 @@ pub fn run_prescribe(opts: &PrescriptionOptions) -> Result<(JsonValue, String), 
 pub fn run_cli(args: &[String]) -> i32 {
     case_command_output(
         args,
-        "Usage: ohmyrust prescribe [--cwd DIR] [--case CASE_ID] [--diagnoses FILE.json] [--json]",
+        "Usage: ohmyrust prescribe [--cwd DIR] [--case CASE_ID] [--severity error|warn] [--scope production|test|bench|example|build-script] [--diagnoses FILE.json] [--json]",
         |args| {
             let mut opts = PrescriptionOptions {
                 cwd: PathBuf::from("."),
                 case: None,
                 diagnoses: None,
+                severity: None,
+                scope: None,
             };
             let mut cur = ArgCursor::new(args);
             while let Some(arg) = cur.next_arg() {
@@ -732,6 +771,10 @@ pub fn run_cli(args: &[String]) -> i32 {
                     opts.cwd = v.into();
                 } else if let Some(v) = required_value(&mut cur, arg, "--case")? {
                     opts.case = Some(v.to_owned());
+                } else if let Some(v) = required_value(&mut cur, arg, "--severity")? {
+                    opts.severity = Some(v.to_owned());
+                } else if let Some(v) = required_value(&mut cur, arg, "--scope")? {
+                    opts.scope = Some(v.to_owned());
                 } else if let Some(v) = required_value(&mut cur, arg, "--diagnoses")? {
                     opts.diagnoses = Some(v.into());
                 } else if arg != "--json" {
