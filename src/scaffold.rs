@@ -25,6 +25,7 @@ pub struct ScaffoldOptions {
     pub name: Option<String>,
     pub dir: PathBuf,
     pub apply: ApplyMode,
+    pub member: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +38,8 @@ pub struct ScaffoldReport {
     pub path: Option<PathBuf>,
     pub dry_run: bool,
     pub files: Vec<String>,
+    pub workspace_manifest: Option<PathBuf>,
+    pub workspace_member: Option<String>,
 }
 
 fn is_valid_crate_name(name: &str) -> bool {
@@ -271,7 +274,109 @@ fn error_report(kind: &str, name: Option<&str>, msg: String, apply: ApplyMode) -
         path: None,
         dry_run: apply == ApplyMode::DryRun,
         files: Vec::new(),
+        workspace_manifest: None,
+        workspace_member: None,
     }
+}
+
+fn find_workspace_manifest(start: &Path) -> Option<PathBuf> {
+    for ancestor in start.ancestors() {
+        let candidate = ancestor.join("Cargo.toml");
+        if let Ok(text) = fs::read_to_string(&candidate)
+            && text.lines().any(|line| line.trim() == "[workspace]")
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn register_workspace_member(manifest: &str, rel_member: &str) -> Result<Option<String>, String> {
+    let quoted = format!("\"{rel_member}\"");
+    let lines: Vec<&str> = manifest.lines().collect();
+    let Some(ws_idx) = lines.iter().position(|l| l.trim() == "[workspace]") else {
+        return Err("Workspace Cargo.toml is missing [workspace] table".to_owned());
+    };
+    let section_end = lines
+        .iter()
+        .enumerate()
+        .skip(ws_idx + 1)
+        .find(|(_, l)| l.trim_start().starts_with('['))
+        .map_or(lines.len(), |(i, _)| i);
+
+    let members_start = lines[ws_idx + 1..section_end]
+        .iter()
+        .position(|l| {
+            let trimmed = l.trim_start();
+            trimmed.starts_with("members")
+                && trimmed["members".len()..].trim_start().starts_with('=')
+        })
+        .map(|offset| ws_idx + 1 + offset);
+
+    let Some(m_start) = members_start else {
+        let mut out: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        out.insert(ws_idx + 1, format!("members = [{quoted}]"));
+        let mut joined = out.join("\n");
+        if manifest.ends_with('\n') {
+            joined.push('\n');
+        }
+        return Ok(Some(joined));
+    };
+
+    let mut m_end = m_start;
+    let mut found_close = false;
+    while m_end < section_end {
+        if lines[m_end].contains(']') {
+            found_close = true;
+            break;
+        }
+        m_end += 1;
+    }
+    if !found_close {
+        return Err("Unterminated [workspace].members array in Cargo.toml".to_owned());
+    }
+
+    let block = lines[m_start..=m_end].join("\n");
+    if block.contains(&quoted) {
+        return Ok(None);
+    }
+
+    let mut out: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+    if m_start == m_end {
+        let line = &out[m_start];
+        if let Some(close_pos) = line.rfind(']') {
+            let before = line[..close_pos].trim_end();
+            let sep = if before.ends_with('[') || before.ends_with(',') {
+                ""
+            } else {
+                ", "
+            };
+            let updated = format!("{before}{sep}{quoted}{}", &line[close_pos..]);
+            out[m_start] = updated;
+        }
+    } else {
+        let indent = out[m_start + 1..m_end]
+            .iter()
+            .find(|l| !l.trim().is_empty())
+            .map_or("    ", |l| {
+                let count = l.len() - l.trim_start().len();
+                &l[..count]
+            })
+            .to_owned();
+        if m_end > m_start + 1 {
+            let prev = out[m_end - 1].trim_end().to_owned();
+            if !prev.ends_with(',') && !prev.ends_with('[') {
+                out[m_end - 1] = format!("{prev},");
+            }
+        }
+        out.insert(m_end, format!("{indent}{quoted},"));
+    }
+
+    let mut joined = out.join("\n");
+    if manifest.ends_with('\n') {
+        joined.push('\n');
+    }
+    Ok(Some(joined))
 }
 
 pub fn scaffold_project(opts: &ScaffoldOptions) -> ScaffoldReport {
@@ -336,6 +441,51 @@ pub fn scaffold_project(opts: &ScaffoldOptions) -> ScaffoldReport {
         );
     }
 
+    let workspace_plan = if opts.member {
+        if opts.kind == "workspace" {
+            return error_report(
+                &opts.kind,
+                Some(name),
+                "Cannot register a workspace template as a --member of another workspace"
+                    .to_owned(),
+                opts.apply,
+            );
+        }
+        let parent_dir = resolve_cwd(Some(&opts.dir));
+        let Some(ws_manifest) = find_workspace_manifest(&parent_dir) else {
+            return error_report(
+                &opts.kind,
+                Some(name),
+                "No ancestor Cargo.toml with [workspace] found for --member".to_owned(),
+                opts.apply,
+            );
+        };
+        let ws_root = ws_manifest.parent().unwrap_or(&parent_dir);
+        let rel_member = target_dir
+            .strip_prefix(ws_root)
+            .unwrap_or(&target_dir)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let manifest_text = match fs::read_to_string(&ws_manifest) {
+            Ok(text) => text,
+            Err(e) => {
+                return error_report(
+                    &opts.kind,
+                    Some(name),
+                    format!("Failed to read {}: {e}", ws_manifest.display()),
+                    opts.apply,
+                );
+            }
+        };
+        let updated = match register_workspace_member(&manifest_text, &rel_member) {
+            Ok(u) => u,
+            Err(err) => return error_report(&opts.kind, Some(name), err, opts.apply),
+        };
+        Some((ws_manifest, rel_member, updated))
+    } else {
+        None
+    };
+
     let files = build_files(&opts.kind, name);
     let created: Vec<String> = files.keys().cloned().collect();
 
@@ -361,7 +511,22 @@ pub fn scaffold_project(opts: &ScaffoldOptions) -> ScaffoldReport {
                 );
             }
         }
+        if let Some((ref ws_manifest, _, Some(ref updated))) = workspace_plan
+            && let Err(e) = fs::write(ws_manifest, updated)
+        {
+            return error_report(
+                &opts.kind,
+                Some(name),
+                format!("Failed to update {}: {e}", ws_manifest.display()),
+                opts.apply,
+            );
+        }
     }
+
+    let (workspace_manifest, workspace_member) = match workspace_plan {
+        Some((ws, rel, _)) => (Some(ws), Some(rel)),
+        None => (None, None),
+    };
 
     ScaffoldReport {
         status: "ok".to_owned(),
@@ -372,40 +537,48 @@ pub fn scaffold_project(opts: &ScaffoldOptions) -> ScaffoldReport {
         path: Some(target_dir),
         dry_run,
         files: created,
+        workspace_manifest,
+        workspace_member,
     }
 }
 
 impl ScaffoldReport {
     pub fn to_json(&self) -> JsonValue {
+        let s = |v: &str| JsonValue::String(v.to_owned());
         if let Some(err) = &self.error {
             return JsonValue::from_pairs(vec![
-                ("status", JsonValue::String("error".to_owned())),
+                ("status", s("error")),
                 ("exit_code", JsonValue::Integer(2)),
-                ("error", JsonValue::String(err.clone())),
+                ("error", s(err)),
             ]);
         }
         JsonValue::from_pairs(vec![
-            ("status", JsonValue::String(self.status.clone())),
+            ("status", s(&self.status)),
             ("exit_code", JsonValue::Integer(i64::from(self.exit_code))),
-            ("kind", JsonValue::String(self.kind.clone())),
-            (
-                "name",
-                match &self.name {
-                    Some(n) => JsonValue::String(n.clone()),
-                    None => JsonValue::Null,
-                },
-            ),
+            ("kind", s(&self.kind)),
+            ("name", self.name.as_deref().map_or(JsonValue::Null, s)),
             (
                 "path",
-                match &self.path {
-                    Some(p) => JsonValue::String(p.to_string_lossy().into_owned()),
-                    None => JsonValue::Null,
-                },
+                self.path.as_ref().map_or(JsonValue::Null, |p| {
+                    JsonValue::String(p.to_string_lossy().into_owned())
+                }),
             ),
             ("dry_run", JsonValue::Bool(self.dry_run)),
             (
                 "files",
-                JsonValue::Array(self.files.iter().cloned().map(JsonValue::String).collect()),
+                JsonValue::Array(self.files.iter().map(|f| s(f)).collect()),
+            ),
+            (
+                "workspace_manifest",
+                self.workspace_manifest
+                    .as_ref()
+                    .map_or(JsonValue::Null, |p| {
+                        JsonValue::String(p.to_string_lossy().into_owned())
+                    }),
+            ),
+            (
+                "workspace_member",
+                self.workspace_member.as_deref().map_or(JsonValue::Null, s),
             ),
         ])
     }
@@ -418,6 +591,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut linker: Option<String> = None;
     let mut ci: Option<String> = None;
     let mut hooks = HooksMode::None;
+    let mut member = false;
     let mut positional: Vec<String> = Vec::new();
 
     let mut idx = 0;
@@ -427,6 +601,8 @@ pub fn run_cli(args: &[String]) -> i32 {
             mode = OutputMode::Json;
         } else if arg == "--dry-run" {
             apply = ApplyMode::DryRun;
+        } else if arg == "--member" {
+            member = true;
         } else if arg == "--hooks" {
             hooks = HooksMode::InstallPreCommit;
         } else if arg == "--linker" && idx + 1 < args.len() {
@@ -478,6 +654,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         name,
         dir,
         apply,
+        member,
     });
 
     if report.exit_code == 0

@@ -443,6 +443,7 @@ fn scaffold_creates_all_templates_and_passes_rustfmt_and_audit() {
         name: Some("../escape".to_owned()),
         dir: tmp.0.clone(),
         apply: ApplyMode::Apply,
+        member: false,
     });
     assert_eq!(bad.exit_code, 2);
 
@@ -453,6 +454,7 @@ fn scaffold_creates_all_templates_and_passes_rustfmt_and_audit() {
             name: Some(name.clone()),
             dir: tmp.0.clone(),
             apply: ApplyMode::Apply,
+            member: false,
         });
         assert_eq!(res.exit_code, 0, "scaffold {kind} failed: {:?}", res.error);
         let proj = tmp.0.join(&name);
@@ -2567,4 +2569,105 @@ fn mcp_investigate_and_improve_workflow() {
         )],
     );
     assert!(traversal.contains("Invalid workspace path"), "{traversal}");
+}
+
+#[test]
+fn clean_supports_older_than_and_targeted_pruning_safely() {
+    let tmp = TempGuard(temp_dir("clean-targeted"));
+    fs::create_dir_all(tmp.0.join("target/doc")).expect("mkdir doc");
+    fs::create_dir_all(tmp.0.join("target/release")).expect("mkdir release");
+    fs::create_dir_all(tmp.0.join("target/x86_64-unknown-linux-gnu/debug"))
+        .expect("mkdir triple debug");
+    fs::write(tmp.0.join("target/doc/index.html"), "doc").expect("write doc");
+    fs::write(tmp.0.join("target/release/bin"), "bin").expect("write release");
+    fs::write(
+        tmp.0.join("target/x86_64-unknown-linux-gnu/debug/lib"),
+        "lib",
+    )
+    .expect("write triple");
+
+    // Dry-run with --all-targets lists doc, release, and target-triple debug without removing.
+    let dry = ohmyrust::clean::run_clean_with_options(&ohmyrust::clean::CleanOptions {
+        cwd: Some(tmp.0.clone()),
+        apply: ApplyMode::DryRun,
+        all_targets: true,
+        ..ohmyrust::clean::CleanOptions::default()
+    });
+    assert_eq!(dry.exit_code, 0);
+    assert_eq!(dry.strategy, "builtin-targeted");
+    assert!(dry.pruned_paths.iter().any(|p| p == "target/doc"));
+    assert!(dry.pruned_paths.iter().any(|p| p == "target/release"));
+    assert!(
+        dry.pruned_paths
+            .iter()
+            .any(|p| p == "target/x86_64-unknown-linux-gnu/debug")
+    );
+    assert!(tmp.0.join("target/doc").exists());
+
+    // --older-than 36500 filters out freshly created dirs.
+    let too_new = ohmyrust::clean::run_clean_with_options(&ohmyrust::clean::CleanOptions {
+        cwd: Some(tmp.0.clone()),
+        apply: ApplyMode::Apply,
+        doc: true,
+        older_than_days: Some(36_500),
+        ..ohmyrust::clean::CleanOptions::default()
+    });
+    assert_eq!(too_new.exit_code, 0);
+    assert!(too_new.pruned_paths.is_empty());
+    assert!(tmp.0.join("target/doc").exists());
+
+    // --older-than 0 --doc --apply removes target/doc while keeping target/release.
+    let applied = ohmyrust::clean::run_clean_with_options(&ohmyrust::clean::CleanOptions {
+        cwd: Some(tmp.0.clone()),
+        apply: ApplyMode::Apply,
+        doc: true,
+        older_than_days: Some(0),
+        ..ohmyrust::clean::CleanOptions::default()
+    });
+    assert_eq!(applied.exit_code, 0);
+    assert!(!tmp.0.join("target/doc").exists());
+    assert!(tmp.0.join("target/release").exists());
+}
+
+#[test]
+fn scaffold_member_registers_crate_in_workspace_with_dry_run_preview() {
+    let tmp = TempGuard(temp_dir("scaffold-member"));
+    fs::create_dir_all(tmp.0.join("crates")).expect("mkdir crates");
+    let ws_toml = tmp.0.join("Cargo.toml");
+    fs::write(
+        &ws_toml,
+        "[workspace]\nresolver = \"2\"\nmembers = [\n    \"crates/existing\",\n]\n",
+    )
+    .expect("write workspace Cargo.toml");
+
+    // Dry-run reports the planned workspace update without writing.
+    let dry = scaffold_project(&ScaffoldOptions {
+        kind: "lib".to_owned(),
+        name: Some("worker".to_owned()),
+        dir: tmp.0.join("crates"),
+        apply: ApplyMode::DryRun,
+        member: true,
+    });
+    assert_eq!(dry.exit_code, 0, "{:?}", dry.error);
+    assert_eq!(dry.workspace_member.as_deref(), Some("crates/worker"));
+    assert!(!tmp.0.join("crates/worker").exists());
+    assert!(
+        !fs::read_to_string(&ws_toml)
+            .expect("read ws")
+            .contains("crates/worker")
+    );
+
+    // Apply writes the crate and appends it to [workspace].members.
+    let applied = scaffold_project(&ScaffoldOptions {
+        kind: "lib".to_owned(),
+        name: Some("worker".to_owned()),
+        dir: tmp.0.join("crates"),
+        apply: ApplyMode::Apply,
+        member: true,
+    });
+    assert_eq!(applied.exit_code, 0, "{:?}", applied.error);
+    assert!(tmp.0.join("crates/worker/Cargo.toml").is_file());
+    let updated = fs::read_to_string(&ws_toml).expect("read updated ws");
+    assert!(updated.contains("\"crates/existing\","), "{updated}");
+    assert!(updated.contains("\"crates/worker\","), "{updated}");
 }

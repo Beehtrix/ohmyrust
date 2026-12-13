@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::VERSION;
 use crate::audit::{AuditOptions, run_audit};
-use crate::clean::run_clean;
+use crate::clean::{CleanOptions, run_clean_with_options};
 use crate::cli::{ApplyMode, OverwriteMode, StrictMode};
 use crate::deps::analyze_deps;
 use crate::doctor::run_doctor;
@@ -140,7 +140,7 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
                 scope,
                 context,
                 save: arg_bool(args, "save") == Some(true),
-                output: None,
+                output: arg_str(args, "output"),
             })?
             .to_json()
         }
@@ -260,16 +260,39 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
                 ApplyMode::DryRun
             };
             let min_mb = arg_f64(args, "min_mb").unwrap_or(0.0).max(0.0);
-            run_clean(cwd_opt.as_deref(), apply, min_mb).to_json()
+            let older_than_days = match args.get("older_than_days") {
+                Some(JsonValue::Integer(v)) => Some(
+                    u64::try_from(*v)
+                        .map_err(|_| "older_than_days must be a non-negative integer")?,
+                ),
+                Some(_) => return Err("older_than_days must be a non-negative integer".to_owned()),
+                None => None,
+            };
+            run_clean_with_options(&CleanOptions {
+                cwd: cwd_opt,
+                apply,
+                min_mb,
+                older_than_days,
+                doc: arg_bool(args, "doc").unwrap_or(false),
+                release: arg_bool(args, "release").unwrap_or(false),
+                all_targets: arg_bool(args, "all_targets").unwrap_or(false),
+            })
+            .to_json()
         }
         "ohmyrust_new" => {
             let kind = arg_str(args, "kind").unwrap_or_else(|| "cli".to_owned());
             let proj_name = arg_str(args, "name");
+            let apply = if arg_bool(args, "dry_run").unwrap_or(false) {
+                ApplyMode::DryRun
+            } else {
+                ApplyMode::Apply
+            };
             scaffold_project(&ScaffoldOptions {
                 kind,
                 name: proj_name,
                 dir: cwd,
-                apply: ApplyMode::Apply,
+                apply,
+                member: arg_bool(args, "member").unwrap_or(false),
             })
             .to_json()
         }

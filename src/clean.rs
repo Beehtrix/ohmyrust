@@ -1,11 +1,42 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::cli::{ApplyMode, ArgCursor, OutputMode, cli_error, required_value};
 use crate::fs_util::{
     dir_size_bytes, head_chars, probe_command, resolve_cwd, run_command_with_timeout,
 };
 use crate::json::JsonValue;
+
+#[derive(Debug, Clone)]
+pub struct CleanOptions {
+    pub cwd: Option<PathBuf>,
+    pub apply: ApplyMode,
+    pub min_mb: f64,
+    pub older_than_days: Option<u64>,
+    pub doc: bool,
+    pub release: bool,
+    pub all_targets: bool,
+}
+
+impl Default for CleanOptions {
+    fn default() -> Self {
+        Self {
+            cwd: None,
+            apply: ApplyMode::DryRun,
+            min_mb: 0.0,
+            older_than_days: None,
+            doc: false,
+            release: false,
+            all_targets: false,
+        }
+    }
+}
+
+impl CleanOptions {
+    fn has_targeted_flags(&self) -> bool {
+        self.older_than_days.is_some() || self.doc || self.release || self.all_targets
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CleanActionResult {
@@ -24,6 +55,8 @@ pub struct CleanReport {
     pub threshold_mb: f64,
     pub strategy: String,
     pub applied: bool,
+    pub older_than_days: Option<u64>,
+    pub pruned_paths: Vec<String>,
     pub recommendation: Option<String>,
     pub action_result: Option<CleanActionResult>,
 }
@@ -41,7 +74,7 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
 }
 
-fn collect_incremental_dirs(target_dir: &Path) -> Vec<std::path::PathBuf> {
+fn collect_incremental_dirs(target_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if !is_real_dir(target_dir) {
         return dirs;
@@ -64,10 +97,72 @@ fn collect_incremental_dirs(target_dir: &Path) -> Vec<std::path::PathBuf> {
     dirs
 }
 
+fn is_older_than(path: &Path, cutoff: SystemTime) -> bool {
+    std::fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|mtime| mtime <= cutoff)
+}
+
+fn collect_targeted_dirs(target_dir: &Path, opts: &CleanOptions) -> Vec<PathBuf> {
+    let mut dirs = collect_incremental_dirs(target_dir);
+    if !is_real_dir(target_dir) {
+        return dirs;
+    }
+    if opts.doc || opts.all_targets {
+        let doc_dir = target_dir.join("doc");
+        if is_real_dir(&doc_dir) {
+            dirs.push(doc_dir);
+        }
+    }
+    if opts.release || opts.all_targets {
+        let release_dir = target_dir.join("release");
+        if is_real_dir(&release_dir) {
+            dirs.push(release_dir);
+        }
+    }
+    if opts.all_targets
+        && let Ok(entries) = std::fs::read_dir(target_dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if is_real_dir(&path)
+                && !matches!(name_str.as_ref(), "debug" | "release" | "doc" | "tmp")
+            {
+                for sub in ["debug", "release"] {
+                    let sub_dir = path.join(sub);
+                    if is_real_dir(&sub_dir) {
+                        dirs.push(sub_dir);
+                    }
+                }
+            }
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    if let Some(days) = opts.older_than_days {
+        let age = Duration::from_secs(days.saturating_mul(86_400));
+        if let Some(cutoff) = SystemTime::now().checked_sub(age) {
+            dirs.retain(|d| is_older_than(d, cutoff));
+        }
+    }
+    dirs
+}
+
 pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> CleanReport {
-    let cwd = resolve_cwd(cwd_opt);
-    let threshold_mb = if min_mb.is_finite() && min_mb >= 0.0 {
-        min_mb
+    run_clean_with_options(&CleanOptions {
+        cwd: cwd_opt.map(Path::to_path_buf),
+        apply,
+        min_mb,
+        ..CleanOptions::default()
+    })
+}
+
+pub fn run_clean_with_options(opts: &CleanOptions) -> CleanReport {
+    let cwd = resolve_cwd(opts.cwd.as_deref());
+    let threshold_mb = if opts.min_mb.is_finite() && opts.min_mb >= 0.0 {
+        opts.min_mb
     } else {
         0.0
     };
@@ -80,12 +175,15 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
     };
     let mb_before = bytes_to_mb(size_before);
 
-    let has_cargo_gc = probe_command("cargo", &["gc", "--version"]).is_some();
-    let has_cargo_steward = probe_command("cargo", &["steward", "--version"]).is_some();
-    let is_apply = apply == ApplyMode::Apply;
+    let use_targeted = opts.has_targeted_flags();
+    let has_cargo_gc = !use_targeted && probe_command("cargo", &["gc", "--version"]).is_some();
+    let has_cargo_steward =
+        !use_targeted && probe_command("cargo", &["steward", "--version"]).is_some();
+    let is_apply = opts.apply == ApplyMode::Apply;
 
     let mut strategy = "none".to_owned();
     let mut action_result = None;
+    let mut pruned_paths = Vec::new();
 
     let run_external_gc = |args: &[&str]| -> CleanActionResult {
         match run_command_with_timeout("cargo", args, Some(&cwd), Duration::from_secs(60)) {
@@ -138,16 +236,33 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
         };
         action_result = Some(run_external_gc(args));
     } else if exists {
-        let inc_dirs = collect_incremental_dirs(&target_dir);
-        if !inc_dirs.is_empty() {
-            strategy = "builtin-incremental".to_owned();
-            let reclaim_bytes: u64 = inc_dirs.iter().map(|d| dir_size_bytes(d)).sum();
+        let candidate_dirs = if use_targeted {
+            collect_targeted_dirs(&target_dir, opts)
+        } else {
+            collect_incremental_dirs(&target_dir)
+        };
+        if !candidate_dirs.is_empty() {
+            strategy = if use_targeted {
+                "builtin-targeted".to_owned()
+            } else {
+                "builtin-incremental".to_owned()
+            };
+            pruned_paths = candidate_dirs
+                .iter()
+                .map(|d| {
+                    d.strip_prefix(&cwd)
+                        .unwrap_or(d)
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
+                .collect();
+            let reclaim_bytes: u64 = candidate_dirs.iter().map(|d| dir_size_bytes(d)).sum();
             let reclaim_mb = bytes_to_mb(reclaim_bytes);
             if is_apply {
                 let mut removed = 0_usize;
                 let mut failed = 0_usize;
-                for d in &inc_dirs {
-                    if std::fs::remove_dir_all(d).is_ok() {
+                for d in &candidate_dirs {
+                    if is_real_dir(d) && std::fs::remove_dir_all(d).is_ok() {
                         removed += 1;
                     } else {
                         failed += 1;
@@ -156,18 +271,24 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
                 action_result = Some(CleanActionResult {
                     exit_code: if failed > 0 { 2 } else { 0 },
                     output: format!(
-                        "Removed {removed} incremental/tmp cache dir(s) (~{reclaim_mb} MB), {failed} failed."
+                        "Removed {removed} cache/artifact dir(s) (~{reclaim_mb} MB), {failed} failed."
                     ),
                 });
             } else {
                 action_result = Some(CleanActionResult {
                     exit_code: 0,
                     output: format!(
-                        "Dry-run: would remove {} incremental/tmp cache dir(s) (~{reclaim_mb} MB). Pass --apply to clean.",
-                        inc_dirs.len()
+                        "Dry-run: would remove {} cache/artifact dir(s) (~{reclaim_mb} MB). Pass --apply to clean.",
+                        candidate_dirs.len()
                     ),
                 });
             }
+        } else if use_targeted {
+            strategy = "builtin-targeted".to_owned();
+            action_result = Some(CleanActionResult {
+                exit_code: 0,
+                output: "No matching target directories found for the selected filters.".to_owned(),
+            });
         }
     }
 
@@ -210,6 +331,8 @@ pub fn run_clean(cwd_opt: Option<&Path>, apply: ApplyMode, min_mb: f64) -> Clean
         threshold_mb,
         strategy,
         applied: is_apply,
+        older_than_days: opts.older_than_days,
+        pruned_paths,
         recommendation,
         action_result,
     }
@@ -231,6 +354,23 @@ impl CleanReport {
             ("strategy", JsonValue::String(self.strategy.clone())),
             ("applied", JsonValue::Bool(self.applied)),
             (
+                "older_than_days",
+                match self.older_than_days {
+                    Some(d) => JsonValue::Integer(i64::try_from(d).unwrap_or(i64::MAX)),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "pruned_paths",
+                JsonValue::Array(
+                    self.pruned_paths
+                        .iter()
+                        .cloned()
+                        .map(JsonValue::String)
+                        .collect(),
+                ),
+            ),
+            (
                 "recommendation",
                 match &self.recommendation {
                     Some(r) => JsonValue::String(r.clone()),
@@ -251,29 +391,32 @@ impl CleanReport {
     }
 }
 
-const USAGE: &str =
-    "Usage: ohmyrust clean [--cwd <dir>] [--min-mb <n>] [--dry-run|--apply] [--json]";
+const USAGE: &str = "Usage: ohmyrust clean [--cwd <dir>] [--min-mb <n>] [--older-than <days>] [--doc] [--release] [--all-targets] [--dry-run|--apply] [--json]";
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut cwd_arg: Option<PathBuf> = None;
-    let mut apply = ApplyMode::DryRun;
+    let mut opts = CleanOptions::default();
     let mut mode = OutputMode::Human;
-    let mut min_mb = 0.0_f64;
     let mut cur = ArgCursor::new(args);
     while let Some(arg) = cur.next_arg() {
         if arg == "-h" || arg == "--help" {
             println!("{USAGE}");
             return 0;
         } else if arg == "--apply" {
-            apply = ApplyMode::Apply;
+            opts.apply = ApplyMode::Apply;
         } else if arg == "--dry-run" {
-            apply = ApplyMode::DryRun;
+            opts.apply = ApplyMode::DryRun;
+        } else if arg == "--doc" {
+            opts.doc = true;
+        } else if arg == "--release" {
+            opts.release = true;
+        } else if arg == "--all-targets" {
+            opts.all_targets = true;
         } else if arg == "--json" {
             mode = OutputMode::Json;
         } else {
             match required_value(&mut cur, arg, "--cwd") {
                 Ok(Some(val)) => {
-                    cwd_arg = Some(PathBuf::from(val));
+                    opts.cwd = Some(PathBuf::from(val));
                     continue;
                 }
                 Ok(None) => {}
@@ -282,7 +425,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             match required_value(&mut cur, arg, "--min-mb") {
                 Ok(Some(val)) => match val.parse::<f64>() {
                     Ok(v) if v.is_finite() && v >= 0.0 => {
-                        min_mb = v;
+                        opts.min_mb = v;
                         continue;
                     }
                     _ => {
@@ -295,11 +438,29 @@ pub fn run_cli(args: &[String]) -> i32 {
                 Ok(None) => {}
                 Err(err) => return cli_error(mode, &err),
             }
+            match required_value(&mut cur, arg, "--older-than") {
+                Ok(Some(val)) => match val.parse::<u64>() {
+                    Ok(days) => {
+                        opts.older_than_days = Some(days);
+                        continue;
+                    }
+                    Err(_) => {
+                        return cli_error(
+                            mode,
+                            &format!(
+                                "--older-than requires a non-negative integer days, got '{val}'"
+                            ),
+                        );
+                    }
+                },
+                Ok(None) => {}
+                Err(err) => return cli_error(mode, &err),
+            }
             return cli_error(mode, &format!("Unexpected argument '{arg}'"));
         }
     }
 
-    let report = run_clean(cwd_arg.as_deref(), apply, min_mb);
+    let report = run_clean_with_options(&opts);
     match mode {
         OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),
         OutputMode::Human => {

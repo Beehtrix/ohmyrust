@@ -133,6 +133,10 @@ pub(crate) fn tools_list() -> JsonValue {
                         "save",
                         prop_bool("Write the selected snapshot to .ohmyrust/cases.json"),
                     ),
+                    (
+                        "output",
+                        prop_str("Optional workspace-relative output path when save is true"),
+                    ),
                 ],
                 Vec::new(),
             ),
@@ -278,6 +282,16 @@ pub(crate) fn tools_list() -> JsonValue {
                         "min_mb",
                         prop_num("Minimum ./target size in MB before compacting"),
                     ),
+                    (
+                        "older_than_days",
+                        prop_num("Only prune target directories older than N days"),
+                    ),
+                    ("doc", prop_bool("Also prune target/doc")),
+                    ("release", prop_bool("Also prune target/release")),
+                    (
+                        "all_targets",
+                        prop_bool("Prune doc, release, and target-triple directories"),
+                    ),
                 ],
                 Vec::new(),
             ),
@@ -295,6 +309,14 @@ pub(crate) fn tools_list() -> JsonValue {
                     ),
                     ("name", prop_str("Project name")),
                     ("cwd", prop_str("Parent directory")),
+                    (
+                        "member",
+                        prop_bool("Register the new crate in the ancestor [workspace].members"),
+                    ),
+                    (
+                        "dry_run",
+                        prop_bool("Preview files and workspace edits without writing"),
+                    ),
                 ],
                 vec!["kind", "name"],
             ),
