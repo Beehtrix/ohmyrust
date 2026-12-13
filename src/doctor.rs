@@ -26,16 +26,20 @@ impl ToolStatus {
         }
     }
 
-    fn to_json(&self) -> JsonValue {
+    fn to_json_for(&self, name: &str) -> JsonValue {
+        let parsed = (name != "relax")
+            .then(|| self.version.as_deref().and_then(version_token))
+            .flatten();
+        let hint = (!self.installed)
+            .then(|| hints::install_hint(name))
+            .flatten();
+        let opt_str =
+            |v: Option<&str>| v.map_or(JsonValue::Null, |s| JsonValue::String(s.to_owned()));
         JsonValue::from_pairs(vec![
             ("installed", JsonValue::Bool(self.installed)),
-            (
-                "version",
-                match &self.version {
-                    Some(v) => JsonValue::String(v.clone()),
-                    None => JsonValue::Null,
-                },
-            ),
+            ("version", opt_str(self.version.as_deref())),
+            ("parsed_version", opt_str(parsed)),
+            ("install_hint", opt_str(hint)),
         ])
     }
 }
@@ -560,14 +564,17 @@ pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
 
 impl DoctorReport {
     pub fn to_json(&self) -> JsonValue {
-        let core_pairs: Vec<(&str, JsonValue)> =
-            self.core.iter().map(|(k, v)| (*k, v.to_json())).collect();
+        let core_pairs: Vec<(&str, JsonValue)> = self
+            .core
+            .iter()
+            .map(|(k, v)| (*k, v.to_json_for(k)))
+            .collect();
         let tooling_pairs: Vec<(&str, JsonValue)> = self
             .tooling
             .iter()
             .map(|(group, tools)| {
                 let inner: Vec<(&str, JsonValue)> =
-                    tools.iter().map(|(k, v)| (*k, v.to_json())).collect();
+                    tools.iter().map(|(k, v)| (*k, v.to_json_for(k))).collect();
                 (*group, JsonValue::from_pairs(inner))
             })
             .collect();
@@ -723,6 +730,12 @@ impl DoctorReport {
                 lines.push(format!("  * {r}"));
             }
         }
+        let missing_hints = hints::missing_hint_lines(&self.core, &self.tooling);
+        if !missing_hints.is_empty() {
+            lines.push(String::new());
+            lines.push("Install hints (missing tools):".to_owned());
+            lines.extend(missing_hints);
+        }
         lines.join("\n")
     }
 }
@@ -759,6 +772,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     report.exit_code
 }
+
+mod hints;
 
 #[cfg(test)]
 mod version_tests;
