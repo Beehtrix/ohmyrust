@@ -97,6 +97,7 @@ pub struct AuditReport {
     pub status: String,
     pub exit_code: i32,
     pub score: u32,
+    pub normalized_score: u32,
     pub cwd: PathBuf,
     pub files_scanned: usize,
     pub lines_scanned: usize,
@@ -727,6 +728,16 @@ pub fn run_audit(opts: &AuditOptions) -> AuditReport {
         .saturating_mul(15)
         .saturating_add(warnings.saturating_mul(5));
     let score = 100_u32.saturating_sub(u32::try_from(penalty).unwrap_or(100));
+    let prod_errors = findings
+        .iter()
+        .filter(|f| f.scope == Scope::Production && f.severity == Severity::Error)
+        .count();
+    let prod_warnings = findings
+        .iter()
+        .filter(|f| f.scope == Scope::Production && f.severity == Severity::Warn)
+        .count();
+    let normalized_score =
+        compute_normalized_score(prod_errors, prod_warnings, production_lines_scanned, score);
     let failed = errors > 0 || (opts.strict == StrictMode::Strict && warnings > 0);
 
     let status = if failed {
@@ -741,6 +752,7 @@ pub fn run_audit(opts: &AuditOptions) -> AuditReport {
         status: status.to_owned(),
         exit_code: if failed { 2 } else { 0 },
         score,
+        normalized_score,
         cwd,
         files_scanned: rs_files.len(),
         lines_scanned,
@@ -752,4 +764,30 @@ pub fn run_audit(opts: &AuditOptions) -> AuditReport {
         density_per_kloc,
         findings,
     }
+}
+
+/// Compute a 0-100 size-normalized score from severity-weighted production finding density.
+/// Uses a 1,000-line floor so small repos match the raw `score` scale while large workspaces
+/// with low finding density do not bottom out at 0.
+pub(crate) fn compute_normalized_score(
+    prod_errors: usize,
+    prod_warnings: usize,
+    production_lines_scanned: usize,
+    raw_score: u32,
+) -> u32 {
+    if production_lines_scanned == 0 {
+        return raw_score;
+    }
+    let weighted = prod_errors
+        .saturating_mul(15)
+        .saturating_add(prod_warnings.saturating_mul(5));
+    if weighted == 0 {
+        return 100;
+    }
+    let effective_lines = u128::try_from(production_lines_scanned.max(1000)).unwrap_or(1000);
+    let numerator = u128::try_from(weighted)
+        .unwrap_or(u128::MAX)
+        .saturating_mul(1000);
+    let penalty = numerator.div_ceil(effective_lines).min(100);
+    100_u32.saturating_sub(u32::try_from(penalty).unwrap_or(100))
 }

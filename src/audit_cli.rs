@@ -44,6 +44,10 @@ impl AuditReport {
             ("exit_code", JsonValue::Integer(i64::from(self.exit_code))),
             ("score", JsonValue::Integer(i64::from(self.score))),
             (
+                "normalized_score",
+                JsonValue::Integer(i64::from(self.normalized_score)),
+            ),
+            (
                 "cwd",
                 JsonValue::String(self.cwd.to_string_lossy().into_owned()),
             ),
@@ -387,9 +391,10 @@ pub fn run_cli(args: &[String]) -> i32 {
                 .collect::<Vec<_>>()
                 .join(", ");
             if !write_stdout_line(&format!(
-                "ohmyrust audit — {} (score: {}/100, {} files, {} lines, {} production lines, {} errors, {} warnings, density {:.1}/KLOC; scopes: {})",
+                "ohmyrust audit — {} (score: {}/100, normalized: {}/100, {} files, {} lines, {} production lines, {} errors, {} warnings, density {:.1}/KLOC; scopes: {})",
                 report.status.to_uppercase(),
                 report.score,
+                report.normalized_score,
                 report.files_scanned,
                 report.lines_scanned,
                 report.production_lines_scanned,

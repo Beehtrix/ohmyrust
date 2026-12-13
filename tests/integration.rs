@@ -2010,6 +2010,7 @@ fn audit_scopes_suppress_production_rules_and_report_scope_metadata() {
     assert!(json.contains("\"production_lines_scanned\""), "{json}");
     assert!(json.contains("\"findings_by_scope\""), "{json}");
     assert!(json.contains("\"density_per_kloc\""), "{json}");
+    assert!(json.contains("\"normalized_score\""), "{json}");
 }
 
 #[test]
@@ -2369,4 +2370,201 @@ fn mcp_prescribe_applies_severity_and_scope_filters() {
     assert!(!none.contains("PROD_UNWRAP"), "{none}");
     assert!(!none.contains("ALLOW_WITHOUT_REASON"), "{none}");
     assert!(!none.contains("\"isError\":true"), "{none}");
+}
+
+#[test]
+fn audit_normalized_score_scales_with_production_kloc() {
+    let tmp = TempGuard(temp_dir("audit-normalized-score"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"big\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+
+    // Create 10 files x 500 lines = 5,000 production lines with 1 error (PROD_UNWRAP) each = 10 errors.
+    // Raw score = 100 - 150 = 0, while normalized_score = 100 - ceil(150 / 5) = 70.
+    for i in 0..10 {
+        let mut src = format!("pub fn f_{i}(x: Option<u8>) -> u8 {{ x.unwrap() }}\n");
+        for line in 0..499 {
+            src.push_str(&format!("pub fn pad_{i}_{line}() -> usize {{ {line} }}\n"));
+        }
+        fs::write(tmp.0.join(format!("src/m{i}.rs")), src).expect("write module");
+    }
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert_eq!(report.errors, 10);
+    assert_eq!(report.score, 0);
+    assert_eq!(report.production_lines_scanned, 5000);
+    assert_eq!(report.normalized_score, 70);
+    let json = report.to_json().to_pretty_string();
+    assert!(json.contains("\"normalized_score\": 70"), "{json}");
+
+    // Human output also exposes normalized score.
+    let output = Command::new(env!("CARGO_BIN_EXE_ohmyrust"))
+        .args(["audit", "--cwd", &tmp.0.to_string_lossy()])
+        .output()
+        .expect("run audit human");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("score: 0/100, normalized: 70/100"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn mcp_investigate_and_improve_workflow() {
+    let tmp = TempGuard(temp_dir("mcp-investigate-improve"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"mcp_imp\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\nexample = { git = \"https://example.invalid/example\" }\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"example\"\nversion = \"0.1.0\"\n\
+         source = \"git+https://example.invalid/example#89f6a084749cb423c418af968c385e144928cf3c\"\n",
+    )
+    .expect("write Cargo.lock");
+    fs::write(tmp.0.join("src/lib.rs"), "pub fn ok() -> u8 { 1 }\n").expect("write lib.rs");
+
+    let call = |tool: &str, extra: Vec<(&str, ohmyrust::json::JsonValue)>| {
+        let mut pairs = vec![(
+            "cwd",
+            ohmyrust::json::JsonValue::String(tmp.0.to_string_lossy().into_owned()),
+        )];
+        pairs.extend(extra);
+        let req = ohmyrust::json::JsonValue::from_pairs(vec![
+            (
+                "jsonrpc",
+                ohmyrust::json::JsonValue::String("2.0".to_owned()),
+            ),
+            ("id", ohmyrust::json::JsonValue::Integer(1)),
+            (
+                "method",
+                ohmyrust::json::JsonValue::String("tools/call".to_owned()),
+            ),
+            (
+                "params",
+                ohmyrust::json::JsonValue::from_pairs(vec![
+                    ("name", ohmyrust::json::JsonValue::String(tool.to_owned())),
+                    ("arguments", ohmyrust::json::JsonValue::from_pairs(pairs)),
+                ]),
+            ),
+        ])
+        .to_compact_string();
+        ohmyrust::mcp::handle_mcp_request(&req).expect("mcp response")
+    };
+
+    // 1. Investigate with save: true writes .ohmyrust/cases.json.
+    let inv_res = call(
+        "ohmyrust_investigate",
+        vec![
+            (
+                "rule",
+                ohmyrust::json::JsonValue::String("UNPINNED_GIT_DEP".to_owned()),
+            ),
+            ("save", ohmyrust::json::JsonValue::Bool(true)),
+        ],
+    );
+    assert!(!inv_res.contains("\"isError\":true"), "{inv_res}");
+    assert!(tmp.0.join(".ohmyrust/cases.json").is_file());
+
+    let saved = fs::read_to_string(tmp.0.join(".ohmyrust/cases.json")).expect("read cases.json");
+    let parsed = ohmyrust::json::parse_json(&saved).expect("parse cases.json");
+    let case_id = parsed
+        .as_object()
+        .and_then(|o| o.get("cases"))
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|c| c.as_object())
+        .and_then(|o| o.get("case_id"))
+        .and_then(|v| v.as_str())
+        .expect("saved case_id")
+        .to_owned();
+
+    // 2. Plan mode is read-only.
+    let manifest_before = fs::read_to_string(tmp.0.join("Cargo.toml")).expect("read before");
+    let plan_res = call(
+        "ohmyrust_improve",
+        vec![
+            ("case", ohmyrust::json::JsonValue::String(case_id.clone())),
+            ("mode", ohmyrust::json::JsonValue::String("plan".to_owned())),
+        ],
+    );
+    assert!(!plan_res.contains("\"isError\":true"), "{plan_res}");
+    assert!(plan_res.contains("pin-git-rev"), "{plan_res}");
+    assert_eq!(
+        fs::read_to_string(tmp.0.join("Cargo.toml")).expect("read after plan"),
+        manifest_before
+    );
+
+    // 3. Apply without confirm: true is rejected.
+    let no_confirm = call(
+        "ohmyrust_improve",
+        vec![
+            ("case", ohmyrust::json::JsonValue::String(case_id.clone())),
+            (
+                "mode",
+                ohmyrust::json::JsonValue::String("apply".to_owned()),
+            ),
+        ],
+    );
+    assert!(no_confirm.contains("confirm: true"), "{no_confirm}");
+    assert_eq!(
+        fs::read_to_string(tmp.0.join("Cargo.toml")).expect("read after rejected apply"),
+        manifest_before
+    );
+
+    // 4. Apply with confirm: true pins the git dependency.
+    let applied = call(
+        "ohmyrust_improve",
+        vec![
+            ("case", ohmyrust::json::JsonValue::String(case_id.clone())),
+            (
+                "mode",
+                ohmyrust::json::JsonValue::String("apply".to_owned()),
+            ),
+            ("confirm", ohmyrust::json::JsonValue::Bool(true)),
+        ],
+    );
+    assert!(!applied.contains("\"isError\":true"), "{applied}");
+    let manifest_after = fs::read_to_string(tmp.0.join("Cargo.toml")).expect("read after apply");
+    assert!(
+        manifest_after.contains("rev = \"89f6a084749cb423c418af968c385e144928cf3c\""),
+        "{manifest_after}"
+    );
+
+    // 5. Verify confirms the case is gone and rule is cleared.
+    let verified = call(
+        "ohmyrust_improve",
+        vec![
+            ("case", ohmyrust::json::JsonValue::String(case_id)),
+            (
+                "mode",
+                ohmyrust::json::JsonValue::String("verify".to_owned()),
+            ),
+        ],
+    );
+    assert!(!verified.contains("\"isError\":true"), "{verified}");
+    assert!(verified.contains("case_gone"), "{verified}");
+    assert!(verified.contains("audit_rule_cleared"), "{verified}");
+
+    // 6. Out-of-workspace path traversal is rejected over MCP.
+    let traversal = call(
+        "ohmyrust_prescribe",
+        vec![(
+            "diagnoses",
+            ohmyrust::json::JsonValue::String("../outside.json".to_owned()),
+        )],
+    );
+    assert!(traversal.contains("Invalid workspace path"), "{traversal}");
 }
