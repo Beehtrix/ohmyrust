@@ -106,7 +106,8 @@ fn skill_md_exists_under_500_lines_and_valid_frontmatter() {
     let content = fs::read_to_string(skill_path).expect("read SKILL.md");
     let lines: Vec<&str> = content.lines().collect();
     assert!(lines.len() < 500, "SKILL.md too long: {}", lines.len());
-    assert!(content.starts_with("---\nname: ohmyrust\ndescription:"));
+    let normalized = content.replace("\r\n", "\n");
+    assert!(normalized.starts_with("---\nname: ohmyrust\ndescription:"));
     let closing = lines[1..]
         .iter()
         .position(|line| line.trim() == "---")
@@ -2670,4 +2671,105 @@ fn scaffold_member_registers_crate_in_workspace_with_dry_run_preview() {
     let updated = fs::read_to_string(&ws_toml).expect("read updated ws");
     assert!(updated.contains("\"crates/existing\","), "{updated}");
     assert!(updated.contains("\"crates/worker\","), "{updated}");
+}
+
+#[test]
+fn audit_min_normalized_score_waive_list_remove_and_deps_fail_flags() {
+    let tmp = TempGuard(temp_dir("batch-37-42-44"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/lib.rs"),
+        "pub fn f(x: Option<u8>) -> u8 { x.unwrap() }\n",
+    )
+    .expect("write lib.rs");
+
+    // #37: --min-normalized-score passes when threshold <= 85, fails when > 85.
+    let pass = Command::new(env!("CARGO_BIN_EXE_ohmyrust"))
+        .args([
+            "audit",
+            "--cwd",
+            &tmp.0.to_string_lossy(),
+            "--rule",
+            "PRINTLN_IN_LIB",
+            "--min-normalized-score",
+            "100",
+        ])
+        .output()
+        .expect("audit min-normalized pass");
+    assert_eq!(pass.status.code(), Some(0));
+
+    let fail = Command::new(env!("CARGO_BIN_EXE_ohmyrust"))
+        .args([
+            "audit",
+            "--cwd",
+            &tmp.0.to_string_lossy(),
+            "--min-normalized-score",
+            "95",
+        ])
+        .output()
+        .expect("audit min-normalized fail");
+    assert_eq!(fail.status.code(), Some(2));
+
+    let invalid = Command::new(env!("CARGO_BIN_EXE_ohmyrust"))
+        .args([
+            "audit",
+            "--cwd",
+            &tmp.0.to_string_lossy(),
+            "--min-normalized-score",
+            "150",
+        ])
+        .output()
+        .expect("audit min-normalized invalid");
+    assert_eq!(invalid.status.code(), Some(2));
+
+    // #42: waive --list and --remove.
+    ohmyrust::waive::add_waiver(
+        &tmp.0,
+        "PROD_UNWRAP",
+        "Invariant enforced by validated caller constructor",
+        Some("src/lib.rs"),
+    )
+    .expect("add waiver");
+    let listed = ohmyrust::waive::list_waivers(&tmp.0).expect("list waivers");
+    assert!(
+        listed.to_compact_string().contains("\"count\":1"),
+        "{listed:?}"
+    );
+    let removed =
+        ohmyrust::waive::remove_waiver(&tmp.0, "PROD_UNWRAP", Some("src/lib.rs")).expect("remove");
+    assert!(
+        removed.to_compact_string().contains("\"removed\":1"),
+        "{removed:?}"
+    );
+    let missing = ohmyrust::waive::remove_waiver(&tmp.0, "PROD_UNWRAP", None);
+    assert!(missing.is_err());
+
+    // #44: deps --fail-on-duplicates and --fail-on-openssl.
+    fs::write(
+        tmp.0.join("Cargo.lock"),
+        "version = 4\n\n\
+         [[package]]\nname = \"syn\"\nversion = \"1.0.109\"\n\n\
+         [[package]]\nname = \"syn\"\nversion = \"2.0.100\"\n\n\
+         [[package]]\nname = \"openssl-sys\"\nversion = \"0.9.100\"\n",
+    )
+    .expect("write Cargo.lock");
+    let dup_fail = ohmyrust::deps::analyze_deps_with_options(&ohmyrust::deps::DepsOptions {
+        cwd: Some(tmp.0.clone()),
+        fail_on_duplicates: true,
+        fail_on_openssl: false,
+    });
+    assert_eq!(dup_fail.exit_code, 2);
+    assert_eq!(dup_fail.status, "fail");
+    let ssl_fail = ohmyrust::deps::analyze_deps_with_options(&ohmyrust::deps::DepsOptions {
+        cwd: Some(tmp.0.clone()),
+        fail_on_duplicates: false,
+        fail_on_openssl: true,
+    });
+    assert_eq!(ssl_fail.exit_code, 2);
+    assert!(ssl_fail.has_openssl_sys);
 }

@@ -187,6 +187,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut strict = StrictMode::Normal;
     let mut list_rules = false;
     let mut min_score: Option<u32> = None;
+    let mut min_normalized_score: Option<u32> = None;
     let mut exclude = Vec::new();
     let mut rules_filter = Vec::new();
     let mut changed_only = false;
@@ -196,7 +197,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     while let Some(arg) = cur.next_arg() {
         if arg == "-h" || arg == "--help" {
             println!(
-                "Usage: ohmyrust audit [--cwd <dir>] [--strict] [--changed] [--list-rules] [--format human|json|github|sarif] [--min-score <0-100>] [--exclude <csv>] [--rule <csv>]"
+                "Usage: ohmyrust audit [--cwd <dir>] [--strict] [--changed] [--list-rules] [--format human|json|github|sarif] [--min-score <0-100>] [--min-normalized-score <0-100>] [--exclude <csv>] [--rule <csv>]"
             );
             return 0;
         } else if arg == "--json" {
@@ -237,6 +238,27 @@ pub fn run_cli(args: &[String]) -> i32 {
                         break;
                     };
                     min_score = Some(s.min(100));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
+            match required_value(&mut cur, arg, "--min-normalized-score") {
+                Ok(Some(val)) => {
+                    let Ok(s) = val.parse::<u32>() else {
+                        cli_err = Some(format!("Invalid --min-normalized-score '{val}'"));
+                        break;
+                    };
+                    if s > 100 {
+                        cli_err = Some(format!(
+                            "Invalid --min-normalized-score '{val}': must be between 0 and 100"
+                        ));
+                        break;
+                    }
+                    min_normalized_score = Some(s);
                     continue;
                 }
                 Ok(None) => {}
@@ -341,6 +363,12 @@ pub fn run_cli(args: &[String]) -> i32 {
 
     if let Some(min) = min_score
         && report.score < min
+    {
+        report.status = "fail".to_owned();
+        report.exit_code = 2;
+    }
+    if let Some(min_norm) = min_normalized_score
+        && report.normalized_score < min_norm
     {
         report.status = "fail".to_owned();
         report.exit_code = 2;

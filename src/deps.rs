@@ -13,12 +13,20 @@ pub struct DuplicateCrate {
     pub versions: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DepsOptions {
+    pub cwd: Option<PathBuf>,
+    pub fail_on_duplicates: bool,
+    pub fail_on_openssl: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct DepsReport {
     pub status: String,
     pub exit_code: i32,
     pub cwd: PathBuf,
     pub has_cargo_lock: bool,
+    pub has_openssl_sys: bool,
     pub total_packages: usize,
     pub duplicates: Vec<DuplicateCrate>,
     pub recommendations: Vec<String>,
@@ -92,7 +100,14 @@ pub(crate) fn find_duplicate_crates(cwd: &Path) -> Vec<DuplicateCrate> {
 }
 
 pub fn analyze_deps(cwd_opt: Option<&Path>) -> DepsReport {
-    let cwd = resolve_cwd(cwd_opt);
+    analyze_deps_with_options(&DepsOptions {
+        cwd: cwd_opt.map(Path::to_path_buf),
+        ..DepsOptions::default()
+    })
+}
+
+pub fn analyze_deps_with_options(opts: &DepsOptions) -> DepsReport {
+    let cwd = resolve_cwd(opts.cwd.as_deref());
     let lock_path = cwd.join("Cargo.lock");
     if !lock_path.exists() {
         return DepsReport {
@@ -100,6 +115,7 @@ pub fn analyze_deps(cwd_opt: Option<&Path>) -> DepsReport {
             exit_code: 0,
             cwd,
             has_cargo_lock: false,
+            has_openssl_sys: false,
             total_packages: 0,
             duplicates: Vec::new(),
             recommendations: vec![
@@ -201,11 +217,16 @@ pub fn analyze_deps(cwd_opt: Option<&Path>) -> DepsReport {
         ));
     }
 
+    let fail_dups = opts.fail_on_duplicates && !duplicates.is_empty();
+    let fail_openssl = opts.fail_on_openssl && (has_openssl_sys || has_native_tls);
+    let failed = fail_dups || fail_openssl;
+
     DepsReport {
-        status: "ok".to_owned(),
-        exit_code: 0,
+        status: if failed { "fail" } else { "ok" }.to_owned(),
+        exit_code: if failed { 2 } else { 0 },
         cwd,
         has_cargo_lock: true,
+        has_openssl_sys,
         total_packages,
         duplicates,
         recommendations,
@@ -238,6 +259,7 @@ impl DepsReport {
                 JsonValue::String(self.cwd.to_string_lossy().into_owned()),
             ),
             ("has_cargo_lock", JsonValue::Bool(self.has_cargo_lock)),
+            ("has_openssl_sys", JsonValue::Bool(self.has_openssl_sys)),
             (
                 "total_packages",
                 JsonValue::Integer(i64::try_from(self.total_packages).unwrap_or(0)),
@@ -261,10 +283,11 @@ impl DepsReport {
     }
 }
 
-const USAGE: &str = "Usage: ohmyrust deps [--cwd <dir>] [--json]";
+const USAGE: &str =
+    "Usage: ohmyrust deps [--cwd <dir>] [--fail-on-duplicates] [--fail-on-openssl] [--json]";
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut cwd_arg: Option<PathBuf> = None;
+    let mut opts = DepsOptions::default();
     let mut mode = OutputMode::Human;
     let mut cur = ArgCursor::new(args);
     while let Some(arg) = cur.next_arg() {
@@ -273,10 +296,14 @@ pub fn run_cli(args: &[String]) -> i32 {
             return 0;
         } else if arg == "--json" {
             mode = OutputMode::Json;
+        } else if arg == "--fail-on-duplicates" {
+            opts.fail_on_duplicates = true;
+        } else if arg == "--fail-on-openssl" {
+            opts.fail_on_openssl = true;
         } else {
             match required_value(&mut cur, arg, "--cwd") {
                 Ok(Some(val)) => {
-                    cwd_arg = Some(PathBuf::from(val));
+                    opts.cwd = Some(PathBuf::from(val));
                     continue;
                 }
                 Ok(None) => {}
@@ -286,7 +313,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     }
 
-    let report = analyze_deps(cwd_arg.as_deref());
+    let report = analyze_deps_with_options(&opts);
     match mode {
         OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),
         OutputMode::Human => {

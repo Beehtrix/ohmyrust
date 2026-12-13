@@ -6,7 +6,7 @@ use crate::VERSION;
 use crate::audit::{AuditOptions, run_audit};
 use crate::clean::{CleanOptions, run_clean_with_options};
 use crate::cli::{ApplyMode, OverwriteMode, StrictMode};
-use crate::deps::analyze_deps;
+use crate::deps::{DepsOptions, analyze_deps_with_options};
 use crate::doctor::run_doctor;
 use crate::fix::{FixOptions, PinGitMode, run_fix_with_options};
 use crate::gate::{GateOptions, run_gate};
@@ -111,14 +111,29 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
             } else {
                 StrictMode::Normal
             };
-            run_audit(&AuditOptions {
+            let min_normalized_score = match args.get("min_normalized_score") {
+                Some(JsonValue::Integer(v)) if (0..=100).contains(v) => {
+                    Some(u32::try_from(*v).unwrap_or(100))
+                }
+                Some(_) => {
+                    return Err("min_normalized_score must be an integer from 0 to 100".to_owned());
+                }
+                None => None,
+            };
+            let mut report = run_audit(&AuditOptions {
                 cwd,
                 strict,
                 exclude: arg_str_list(args, "exclude"),
                 rules_filter: arg_str_list(args, "rule"),
                 changed_only: arg_bool(args, "changed").unwrap_or(false),
-            })
-            .to_json()
+            });
+            if let Some(min_norm) = min_normalized_score
+                && report.normalized_score < min_norm
+            {
+                report.status = "fail".to_owned();
+                report.exit_code = 2;
+            }
+            report.to_json()
         }
         "ohmyrust_investigate" => {
             let context = match args.get("context") {
@@ -243,7 +258,12 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
             })
             .to_json()
         }
-        "ohmyrust_deps" => analyze_deps(cwd_opt.as_deref()).to_json(),
+        "ohmyrust_deps" => analyze_deps_with_options(&DepsOptions {
+            cwd: cwd_opt,
+            fail_on_duplicates: arg_bool(args, "fail_on_duplicates").unwrap_or(false),
+            fail_on_openssl: arg_bool(args, "fail_on_openssl").unwrap_or(false),
+        })
+        .to_json(),
         "ohmyrust_timings" => {
             let action = if arg_bool(args, "run").unwrap_or(false) {
                 TimingsAction::RunBuild

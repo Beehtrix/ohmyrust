@@ -112,6 +112,10 @@ pub(crate) fn tools_list() -> JsonValue {
                         prop_str_array("Relative paths/prefixes to exclude"),
                     ),
                     ("rule", prop_str_array("Filter to specific rule IDs")),
+                    (
+                        "min_normalized_score",
+                        prop_num("Fail with exit code 2 if normalized_score is below 0-100"),
+                    ),
                 ],
                 Vec::new(),
             ),
@@ -249,8 +253,21 @@ pub(crate) fn tools_list() -> JsonValue {
         ),
         tool_def(
             "ohmyrust_deps",
-            "Inspect Cargo.lock for duplicate crate versions.",
-            schema_cwd(),
+            "Inspect Cargo.lock for duplicate crate versions and openssl-sys.",
+            schema_props(
+                vec![
+                    ("cwd", prop_str("Target project directory")),
+                    (
+                        "fail_on_duplicates",
+                        prop_bool("Exit 2 if duplicate crate versions are found"),
+                    ),
+                    (
+                        "fail_on_openssl",
+                        prop_bool("Exit 2 if openssl-sys or native-tls is present"),
+                    ),
+                ],
+                Vec::new(),
+            ),
         ),
         tool_def(
             "ohmyrust_timings",

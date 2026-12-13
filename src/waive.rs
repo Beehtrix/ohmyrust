@@ -85,9 +85,102 @@ pub fn add_waiver(
     ]))
 }
 
+pub fn list_waivers(cwd: &Path) -> Result<JsonValue, String> {
+    let meta_path = cwd.join(".ohmyrust").join("project.json");
+    let waivers = if meta_path.exists() {
+        let raw = fs::read_to_string(&meta_path)
+            .map_err(|e| format!("Failed to read {}: {e}", meta_path.display()))?;
+        let root = parse_json(&raw)
+            .map_err(|e| format!("Invalid JSON in {}: {e}", meta_path.display()))?;
+        root.as_object()
+            .and_then(|o| o.get("waivers"))
+            .and_then(JsonValue::as_array)
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let count = i64::try_from(waivers.len()).unwrap_or(0);
+    Ok(JsonValue::from_pairs(vec![
+        ("status", JsonValue::String("ok".to_owned())),
+        ("exit_code", JsonValue::Integer(0)),
+        (
+            "project_json",
+            JsonValue::String(meta_path.to_string_lossy().into_owned()),
+        ),
+        ("count", JsonValue::Integer(count)),
+        ("waivers", JsonValue::Array(waivers)),
+    ]))
+}
+
+pub fn remove_waiver(cwd: &Path, rule: &str, file: Option<&str>) -> Result<JsonValue, String> {
+    let meta_path = cwd.join(".ohmyrust").join("project.json");
+    if !meta_path.exists() {
+        return Err(format!(
+            "No .ohmyrust/project.json found in {}",
+            cwd.display()
+        ));
+    }
+    let raw = fs::read_to_string(&meta_path)
+        .map_err(|e| format!("Failed to read {}: {e}", meta_path.display()))?;
+    let mut root =
+        parse_json(&raw).map_err(|e| format!("Invalid JSON in {}: {e}", meta_path.display()))?;
+    let Some(obj) = root.as_object_mut() else {
+        return Err("project.json root must be a JSON object".to_owned());
+    };
+    let target_file = file
+        .map(|f| f.trim().replace('\\', "/"))
+        .map(|f| f.trim_start_matches("./").to_owned())
+        .filter(|f| !f.is_empty());
+
+    let Some(JsonValue::Array(list)) = obj.get_mut("waivers") else {
+        return Err(format!("No matching waiver found for rule '{rule}'"));
+    };
+    let before = list.len();
+    list.retain(|entry| {
+        let Some(map) = entry.as_object() else {
+            return true;
+        };
+        let same_rule = map.get("rule").and_then(JsonValue::as_str) == Some(rule);
+        if !same_rule {
+            return true;
+        }
+        match &target_file {
+            Some(tf) => map.get("file").and_then(JsonValue::as_str) != Some(tf.as_str()),
+            None => false,
+        }
+    });
+    let removed = before.saturating_sub(list.len());
+    if removed == 0 {
+        return Err(format!("No matching waiver found for rule '{rule}'"));
+    }
+
+    atomic_write(
+        &meta_path,
+        format!("{}\n", root.to_pretty_string()).as_bytes(),
+    )
+    .map_err(|e| format!("Failed to write {}: {e}", meta_path.display()))?;
+
+    Ok(JsonValue::from_pairs(vec![
+        ("status", JsonValue::String("ok".to_owned())),
+        ("exit_code", JsonValue::Integer(0)),
+        (
+            "project_json",
+            JsonValue::String(meta_path.to_string_lossy().into_owned()),
+        ),
+        ("rule", JsonValue::String(rule.to_owned())),
+        (
+            "removed",
+            JsonValue::Integer(i64::try_from(removed).unwrap_or(0)),
+        ),
+    ]))
+}
+
 pub fn run_cli(args: &[String]) -> i32 {
     let mut cwd = resolve_cwd(None);
     let mut mode = OutputMode::Human;
+    let mut list_mode = false;
+    let mut remove_rule: Option<String> = None;
     let mut rule: Option<String> = None;
     let mut reason: Option<String> = None;
     let mut file: Option<String> = None;
@@ -97,12 +190,25 @@ pub fn run_cli(args: &[String]) -> i32 {
     while let Some(arg) = cur.next_arg() {
         if arg == "-h" || arg == "--help" {
             println!(
-                "Usage: ohmyrust waive <RULE_ID> --reason \"...\" [--file <relpath>] [--cwd <dir>] [--json]"
+                "Usage: ohmyrust waive <RULE_ID> --reason \"...\" [--file <relpath>] [--cwd <dir>] [--json]\n       ohmyrust waive --list [--cwd <dir>] [--json]\n       ohmyrust waive --remove <RULE_ID> [--file <relpath>] [--cwd <dir>] [--json]"
             );
             return 0;
         } else if arg == "--json" {
             mode = OutputMode::Json;
+        } else if arg == "--list" {
+            list_mode = true;
         } else {
+            match required_value(&mut cur, arg, "--remove") {
+                Ok(Some(val)) => {
+                    remove_rule = Some(val.to_owned());
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    cli_err = Some(err);
+                    break;
+                }
+            }
             match required_value(&mut cur, arg, "--cwd") {
                 Ok(Some(val)) => {
                     cwd = resolve_cwd(Some(Path::new(val)));
@@ -158,6 +264,78 @@ pub fn run_cli(args: &[String]) -> i32 {
             OutputMode::Human => eprintln!("Error: {msg}"),
         }
         return 2;
+    }
+
+    if list_mode {
+        return match list_waivers(&cwd) {
+            Ok(res) => {
+                match mode {
+                    OutputMode::Json => println!("{}", res.to_pretty_string()),
+                    OutputMode::Human => {
+                        let items = res
+                            .as_object()
+                            .and_then(|o| o.get("waivers"))
+                            .and_then(JsonValue::as_array);
+                        let count = items.map_or(0, Vec::len);
+                        println!("ohmyrust waive — {count} active waiver(s)");
+                        if let Some(list) = items {
+                            for w in list {
+                                if let Some(m) = w.as_object() {
+                                    let r =
+                                        m.get("rule").and_then(JsonValue::as_str).unwrap_or("?");
+                                    let f =
+                                        m.get("file").and_then(JsonValue::as_str).unwrap_or("*");
+                                    let why =
+                                        m.get("reason").and_then(JsonValue::as_str).unwrap_or("");
+                                    println!("  - {r} ({f}): {why}");
+                                }
+                            }
+                        }
+                    }
+                }
+                0
+            }
+            Err(err) => {
+                match mode {
+                    OutputMode::Json => {
+                        let val = JsonValue::from_pairs(vec![
+                            ("status", JsonValue::String("error".to_owned())),
+                            ("exit_code", JsonValue::Integer(2)),
+                            ("error", JsonValue::String(err)),
+                        ]);
+                        println!("{}", val.to_pretty_string());
+                    }
+                    OutputMode::Human => eprintln!("Error: {err}"),
+                }
+                2
+            }
+        };
+    }
+
+    if let Some(rem) = remove_rule {
+        return match remove_waiver(&cwd, &rem, file.as_deref()) {
+            Ok(res) => {
+                match mode {
+                    OutputMode::Json => println!("{}", res.to_pretty_string()),
+                    OutputMode::Human => println!("ohmyrust waive — removed waiver for {rem}"),
+                }
+                0
+            }
+            Err(err) => {
+                match mode {
+                    OutputMode::Json => {
+                        let val = JsonValue::from_pairs(vec![
+                            ("status", JsonValue::String("error".to_owned())),
+                            ("exit_code", JsonValue::Integer(2)),
+                            ("error", JsonValue::String(err)),
+                        ]);
+                        println!("{}", val.to_pretty_string());
+                    }
+                    OutputMode::Human => eprintln!("Error: {err}"),
+                }
+                2
+            }
+        };
     }
 
     let Some(rule_id) = rule else {
