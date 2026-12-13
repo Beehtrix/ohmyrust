@@ -240,7 +240,10 @@ impl Prescription {
             ApplyMode::TriageOnly => {
                 "Review the scope or diagnosis; do not edit merely to clear the finding."
             }
-            ApplyMode::Auto => "Pin only this inline dependency to its currently locked commit.",
+            ApplyMode::Auto if self.recipe.id == "pin-git-rev" => {
+                "Pin only this inline dependency to its currently locked commit."
+            }
+            ApplyMode::Auto => self.recipe.summary,
             ApplyMode::AgentPatchReview => self.recipe.summary,
         }
     }
@@ -253,8 +256,7 @@ fn prescribe_case(cwd: &Path, case: &Case, diagnosis: Option<&Diagnosis>) -> Pre
         || diagnosis.is_some_and(|d| d.status != "confirmed");
     let mode = if triage {
         ApplyMode::TriageOnly
-    } else if case.rule == "UNPINNED_GIT_DEP" && crate::improve::locked_git_edit(cwd, case).is_ok()
-    {
+    } else if crate::improve::auto_edit(cwd, case).is_ok() {
         ApplyMode::Auto
     } else {
         ApplyMode::AgentPatchReview

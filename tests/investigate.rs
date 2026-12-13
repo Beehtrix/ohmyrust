@@ -468,3 +468,55 @@ fn prescribe_rejects_invalid_filter_values() {
     let (code, err) = project.call("prescribe", &["--scope"]);
     assert_eq!(code, 2, "{err:?}");
 }
+
+#[test]
+fn improve_rejects_unsupported_cases_json_schema_version() {
+    let project = Project::new();
+    project.write("src/lib.rs", "fn foo() { work().unwrap(); }\n");
+    let case = from_rule(&project, "PROD_UNWRAP", &["--save"]);
+    let id = string(&case, "case_id");
+    project.write(
+        ".ohmyrust/cases.json",
+        &format!(r#"{{"schema_version":99,"cases":[{{"case_id":"{id}","schema_version":99}}]}}"#),
+    );
+    let (code, err) = project.call("improve", &["--case", id, "--verify"]);
+    assert_eq!(code, 2, "{err:?}");
+    assert!(
+        string(&err, "error").contains("Unsupported cases.json schema"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn auto_apply_supports_overflow_checks_disabled_recipe() {
+    let project = Project::new();
+    let manifest = fs::read_to_string(project.0.join("Cargo.toml")).unwrap();
+    project.write(
+        "Cargo.toml",
+        &format!("{manifest}\n[profile.release]\noverflow-checks = false # disable\n"),
+    );
+    let case = from_rule(&project, "OVERFLOW_CHECKS_DISABLED", &["--save"]);
+    let id = string(&case, "case_id");
+
+    let (code, plan) = project.call("improve", &["--case", id]);
+    assert_eq!(code, 0, "{plan:?}");
+    assert_eq!(string(field(&plan, "prescription"), "apply_mode"), "auto");
+    assert_eq!(
+        string(field(&plan, "preview"), "after"),
+        "overflow-checks = true # disable"
+    );
+
+    let (code, applied) = project.call("improve", &["--case", id, "--apply"]);
+    assert_eq!(code, 0, "{applied:?}");
+    let verification = field(&applied, "verification");
+    assert_eq!(field(verification, "case_gone"), &JsonValue::Bool(true));
+    assert_eq!(
+        field(verification, "audit_rule_cleared"),
+        &JsonValue::Bool(true)
+    );
+    let after = fs::read_to_string(project.0.join("Cargo.toml")).unwrap();
+    assert!(
+        after.contains("overflow-checks = true # disable"),
+        "{after}"
+    );
+}

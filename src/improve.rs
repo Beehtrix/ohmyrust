@@ -156,18 +156,77 @@ fn toml_string_field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
 }
 
 #[derive(Debug)]
-pub(crate) struct GitEdit {
+pub(crate) struct AutoEdit {
     path: PathBuf,
     original: String,
     replacement: String,
     old_line: String,
     new_line: String,
-    lock_hash: String,
+    lock_hash: Option<String>,
+}
+
+pub(crate) fn auto_edit(cwd: &Path, case: &Case) -> Result<AutoEdit, String> {
+    match case.rule.as_str() {
+        "UNPINNED_GIT_DEP" => locked_git_edit(cwd, case),
+        "OVERFLOW_CHECKS_DISABLED" => overflow_checks_edit(cwd, case),
+        _ => Err(format!("No safe auto-apply recipe for {}", case.rule)),
+    }
+}
+
+fn overflow_checks_edit(cwd: &Path, case: &Case) -> Result<AutoEdit, String> {
+    let unavailable = || "No single-line overflow-checks = false entry in Cargo.toml".to_owned();
+    if case.rule != "OVERFLOW_CHECKS_DISABLED" || case.scope.is_non_production() {
+        return Err(unavailable());
+    }
+    let [line_number] = case.lines.as_slice() else {
+        return Err(unavailable());
+    };
+    let path = owned_path(cwd, &case.file)?;
+    if path.file_name().and_then(|name| name.to_str()) != Some("Cargo.toml") {
+        return Err(unavailable());
+    }
+    let original = read_target(cwd, &case.file)?.ok_or_else(unavailable)?;
+    if fnv1a_64_hex(original.as_bytes()) != case.source_hash {
+        return Err(unavailable());
+    }
+    let raw_lines: Vec<&str> = original.split_inclusive('\n').collect();
+    let index = line_number.checked_sub(1).ok_or_else(unavailable)?;
+    let raw_target = *raw_lines.get(index).ok_or_else(unavailable)?;
+    let line = raw_target.trim_end_matches(['\r', '\n']);
+    let code_end = line.find('#').unwrap_or(line.len());
+    let (code, comment) = line.split_at(code_end);
+    let (lhs, rhs) = code.split_once('=').ok_or_else(unavailable)?;
+    if lhs.trim() != "overflow-checks" || rhs.trim() != "false" {
+        return Err(unavailable());
+    }
+    let false_pos = rhs.find("false").ok_or_else(unavailable)?;
+    let mut new_rhs = String::with_capacity(rhs.len());
+    new_rhs.push_str(&rhs[..false_pos]);
+    new_rhs.push_str("true");
+    new_rhs.push_str(&rhs[false_pos + "false".len()..]);
+    let new_line = format!("{lhs}={new_rhs}{comment}");
+    let mut replacement = String::with_capacity(original.len());
+    for (idx, raw) in raw_lines.iter().enumerate() {
+        if idx == index {
+            replacement.push_str(&new_line);
+            replacement.push_str(&raw[line.len()..]);
+        } else {
+            replacement.push_str(raw);
+        }
+    }
+    Ok(AutoEdit {
+        path,
+        old_line: line.to_owned(),
+        original,
+        replacement,
+        new_line,
+        lock_hash: None,
+    })
 }
 
 /// Scope the existing fix recipe to one simple inline dependency and its unambiguous lock entry.
 /// Complex TOML, branch selectors, and absent/ambiguous lock entries require review, never `git HEAD`.
-pub(crate) fn locked_git_edit(cwd: &Path, case: &Case) -> Result<GitEdit, String> {
+pub(crate) fn locked_git_edit(cwd: &Path, case: &Case) -> Result<AutoEdit, String> {
     let unavailable =
         || "No unambiguous locked revision for a simple inline git dependency".to_owned();
     if case.rule != "UNPINNED_GIT_DEP" || case.scope.is_non_production() {
@@ -243,13 +302,13 @@ pub(crate) fn locked_git_edit(cwd: &Path, case: &Case) -> Result<GitEdit, String
             replacement.push_str(raw);
         }
     }
-    Ok(GitEdit {
+    Ok(AutoEdit {
         path,
         old_line: line.to_owned(),
         original,
         replacement,
         new_line,
-        lock_hash: fnv1a_64_hex(lock.as_bytes()),
+        lock_hash: Some(fnv1a_64_hex(lock.as_bytes())),
     })
 }
 
@@ -290,7 +349,7 @@ fn plan(cwd: &Path, opts: &ImproveOptions) -> Result<(JsonValue, String, i32), S
         .ok_or_else(|| format!("No current finding for {id}; use --verify if it was edited"))?;
     let prescription = deterministic_prescription(cwd, case);
     let preview = if prescription.mode == ApplyMode::Auto {
-        locked_git_edit(cwd, case).ok()
+        auto_edit(cwd, case).ok()
     } else {
         None
     };
@@ -373,12 +432,15 @@ fn apply(cwd: &Path, id: &str, saved: &SavedCase) -> Result<(Prescription, Audit
             prescription.mode.as_str()
         ));
     }
-    let edit = locked_git_edit(cwd, case)?;
-    if saved.lock_hash.as_ref() != Some(&edit.lock_hash)
-        || workspace_lock(cwd)
-            .map(|s| fnv1a_64_hex(s.as_bytes()))
-            .as_ref()
-            != Some(&edit.lock_hash)
+    let edit = auto_edit(cwd, case)?;
+    let lock_stale = edit.lock_hash.as_ref().is_some_and(|lh| {
+        saved.lock_hash.as_ref() != Some(lh)
+            || workspace_lock(cwd)
+                .map(|s| fnv1a_64_hex(s.as_bytes()))
+                .as_ref()
+                != Some(lh)
+    });
+    if lock_stale
         || edit.original != current
         || read_target(cwd, &saved.file)?.as_ref() != Some(&edit.original)
     {
