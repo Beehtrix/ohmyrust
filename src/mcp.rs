@@ -187,6 +187,13 @@ fn tools_list() -> JsonValue {
                 vec![
                     ("cwd", prop_str("Target project directory")),
                     ("case", prop_str("Filter by case ID")),
+                    ("severity", prop_str("Filter by severity: error or warn")),
+                    (
+                        "scope",
+                        prop_str(
+                            "Filter by scope: production, test, bench, example or build-script",
+                        ),
+                    ),
                     (
                         "diagnoses",
                         prop_str("Path to the diagnosis JSON file (relative to cwd)"),
@@ -464,6 +471,8 @@ fn execute_tool(name: &str, args: &BTreeMap<String, JsonValue>) -> Result<JsonVa
                 cwd,
                 case: arg_str(args, "case"),
                 diagnoses,
+                severity: arg_str(args, "severity"),
+                scope: arg_str(args, "scope"),
             })?
             .0
         }

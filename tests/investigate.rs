@@ -367,3 +367,104 @@ fn investigate_save_supports_custom_output_and_rejects_traversal() {
     assert_eq!(field(&report, "schema_version"), &JsonValue::Integer(1));
     assert!(project.0.join("custom/cases.json").is_file());
 }
+
+fn prescribed_ids(value: &JsonValue) -> Vec<&str> {
+    field(value, "cases")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| string(c, "case_id"))
+        .collect()
+}
+
+fn filter_project() -> Project {
+    let project = Project::new();
+    // error-severity production finding, warn-severity production finding,
+    // and an error-severity example finding.
+    project.write(
+        "src/lib.rs",
+        "fn foo() { work().unwrap(); }\npub fn flag(enabled: bool) -> bool { enabled }\n",
+    );
+    project.write(
+        "examples/demo.rs",
+        "fn demo(p: *const u32) { let _n = unsafe { *p }; }\n",
+    );
+    project
+}
+
+#[test]
+fn prescribe_filters_by_severity_scope_and_case() {
+    let project = filter_project();
+    let (code, all) = project.call("prescribe", &[]);
+    assert_eq!(code, 0, "{all:?}");
+    let total = prescribed_ids(&all).len();
+    assert!(total >= 3, "{all:?}");
+
+    let (code, errors) = project.call("prescribe", &["--severity", "error"]);
+    assert_eq!(code, 0);
+    let (code, warns) = project.call("prescribe", &["--severity=warn"]);
+    assert_eq!(code, 0);
+    assert!(!prescribed_ids(&errors).is_empty() && !prescribed_ids(&warns).is_empty());
+    assert_eq!(
+        prescribed_ids(&errors).len() + prescribed_ids(&warns).len(),
+        total
+    );
+    for case in field(&errors, "cases").as_array().unwrap() {
+        assert_eq!(string(field(case, "finding"), "severity"), "error");
+    }
+    for case in field(&warns, "cases").as_array().unwrap() {
+        assert_eq!(string(field(case, "finding"), "severity"), "warn");
+    }
+
+    let (code, example) = project.call("prescribe", &["--scope", "example"]);
+    assert_eq!(code, 0);
+    let case = one(&example, "cases");
+    assert_eq!(string(field(case, "finding"), "scope"), "example");
+    let (_, production) = project.call("prescribe", &["--scope", "production"]);
+    assert!(!prescribed_ids(&production).is_empty());
+    for case in field(&production, "cases").as_array().unwrap() {
+        assert_eq!(string(field(case, "finding"), "scope"), "production");
+    }
+    assert_eq!(
+        prescribed_ids(&production).len() + prescribed_ids(&example).len(),
+        total
+    );
+
+    // Filters combine with AND, including with --case.
+    let id = string(case, "case_id");
+    let (code, both) = project.call("prescribe", &["--scope", "example", "--severity", "error"]);
+    assert_eq!(code, 0);
+    assert_eq!(string(one(&both, "cases"), "case_id"), id);
+    let (code, none) = project.call("prescribe", &["--scope", "example", "--severity", "warn"]);
+    assert_eq!(code, 0);
+    assert!(prescribed_ids(&none).is_empty());
+    let (code, by_case) = project.call("prescribe", &["--case", id, "--scope", "example"]);
+    assert_eq!(code, 0);
+    assert_eq!(string(one(&by_case, "cases"), "case_id"), id);
+    let (code, mismatch) = project.call("prescribe", &["--case", id, "--scope", "production"]);
+    assert_eq!(code, 2);
+    assert!(string(&mismatch, "error").contains("No current finding"));
+
+    // An empty match yields zero cases rather than an error.
+    let (code, empty) = project.call("prescribe", &["--scope", "bench"]);
+    assert_eq!(code, 0);
+    assert!(prescribed_ids(&empty).is_empty());
+}
+
+#[test]
+fn prescribe_rejects_invalid_filter_values() {
+    let project = filter_project();
+    let (code, err) = project.call("prescribe", &["--severity", "fatal"]);
+    assert_eq!(code, 2);
+    assert!(string(&err, "error").contains("severity must be error or warn"));
+    let (code, err) = project.call("prescribe", &["--scope", "all"]);
+    assert_eq!(code, 2);
+    let message = string(&err, "error");
+    for name in ["production", "test", "bench", "example", "build-script"] {
+        assert!(message.contains(name), "{message}");
+    }
+    let (code, err) = project.call("prescribe", &["--severity"]);
+    assert_eq!(code, 2, "{err:?}");
+    let (code, err) = project.call("prescribe", &["--scope"]);
+    assert_eq!(code, 2, "{err:?}");
+}

@@ -215,7 +215,10 @@ ohmyrust improve --case CASE_ID --plan --json
   `.ohmyrust/cases.json` with the selected cases. Narrow the report with
   `--rule` or `--finding`; use `--scope all` to include non-production findings.
 - `prescribe` ranks current findings without writing to the project. It can
-  also read review notes with `--diagnoses FILE.json`.
+  also read review notes with `--diagnoses FILE.json`. Narrow the output with
+  `--severity error|warn` and `--scope production|test|bench|example|build-script`;
+  filters combine with each other and with `--case`. If nothing matches, it
+  prints zero cases, but exits 2 when `--case` is given and excluded.
 - `improve --plan` does not edit sources. After an approved manual change,
   `improve --case CASE_ID --verify --json` compares current findings to the
   saved snapshot and writes an improvement receipt. Run the acceptance tests
